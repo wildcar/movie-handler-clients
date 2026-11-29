@@ -19,14 +19,15 @@ Telegram today; web (FastAPI+WS) and VK later.
   remove / remove with files (incl. remuxed copies) / update from rutracker.
   Deployed 2026-11-08 together with `rtorrent-mcp` and `media-watch-web`; the
   delete/update buttons have not yet been exercised on a real torrent. `state.sqlite` schema at `user_version=2`.
-- 2026-11-29 (pushed, **not deployed**; needs the new `rtorrent-mcp` on `homesrv`
-  first): direct rutracker search when metadata has no match («Искать на
+- 2026-11-29 (deployed the same day: bot host runs `79954b2`, clean start, all
+  MCP sessions opened; `rtorrent-mcp` pulled + restarted on `homesrv` by the
+  maintainer): direct rutracker search when metadata has no match («Искать на
   rutracker» under every search answer); media kind detected from the release
   (title markers + forum) for pasted links / tracker picks, shown in the confirm
   message, changeable, asked for when unknown, and carried in the `tdl:` button;
   `/torrents` shows the kind and «Изменить тип» moves a download between
-  movie / series / cartoon and re-registers it. Unit-tested only — nothing of it
-  has run against live Telegram, rutracker or rtorrent yet.
+  movie / series / cartoon and re-registers it. Unit-tested only — none of the
+  new buttons has been pressed against live Telegram, rutracker or rtorrent yet.
 - Pasted-video errors distinguish unsupported URLs from recognised URLs rejected by
   YouTube anti-bot protection or another upstream extraction failure; download
   confirmation reports a visible error if `start_download` exceeds 45 seconds.
