@@ -13,7 +13,7 @@ from aiogram.types import Message
 from ...core.formatters import plural_ru
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError, MovieMetadataMCPClient
-from ..keyboards import search_results_keyboard
+from ..keyboards import rutracker_search_keyboard, search_results_keyboard
 from ..search_cache import SearchCache
 
 router = Router(name="search")
@@ -51,11 +51,17 @@ async def on_text(
         payload = await mcp.call_tool("search_movie", args, tg_user_id=tg_user_id)
     except MCPClientError as exc:
         log.warning("search.mcp_failed", error=str(exc))
-        await message.answer(t("search.error", detail=str(exc)))
+        await message.answer(
+            t("search.error", detail=str(exc)),
+            reply_markup=rutracker_search_keyboard(search_cache.put(query, [])),
+        )
         return
 
     if err := payload.get("error"):
-        await message.answer(t("search.error", detail=_err_msg(err)))
+        await message.answer(
+            t("search.error", detail=_err_msg(err)),
+            reply_markup=rutracker_search_keyboard(search_cache.put(query, [])),
+        )
         return
 
     # Drop items without IMDb IDs: get_movie_details and all downstream MCPs
@@ -65,7 +71,12 @@ async def on_text(
         # User disambiguated ("сериал X" / "фильм X"); drop the other kind.
         results = [r for r in results if r.get("kind") == kind_hint]
     if not results:
-        await message.answer(t("search.no_results", query=query))
+        # Not in the metadata sources ≠ not on the tracker: offer to look
+        # there directly instead of leaving the user at a dead end.
+        await message.answer(
+            t("search.no_results", query=query) + "\n" + t("search.no_results_hint"),
+            reply_markup=rutracker_search_keyboard(search_cache.put(query, [])),
+        )
         return
 
     movies = sorted(

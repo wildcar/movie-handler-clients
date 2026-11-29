@@ -261,3 +261,126 @@ async def test_delete_with_files_shows_progress_before_removing(db: StateDb) -> 
     # Final message replaces the progress line.
     (final,), _ = cq.message.edit_text.call_args
     assert "удалена вместе с файлами" in final
+
+
+# ------------------------------------------------------------- kind change
+
+
+def test_list_and_card_show_kind(db: StateDb) -> None:
+    alice = db.get_download_by_hash(H_ALICE)
+    items = [
+        mod.TorrentItem(torrent=_rt_row(H_ALICE, "Show"), download=alice, owner=None),
+        # No bot row: the kind comes from the directory rtorrent-mcp reports.
+        mod.TorrentItem(
+            torrent={**_rt_row(H_FOREIGN, "Manual"), "kind": "movie"}, download=None, owner=None
+        ),
+        mod.TorrentItem(torrent=_rt_row(H_NEW, "Stray"), download=None, owner=None),
+    ]
+    text, kb = mod.render_list(items, 0, is_admin=True)
+    assert "1. 📺 <b>Show</b>" in text and "2. 🎬 <b>Manual</b>" in text
+    assert "3. ❔ <b>Stray</b>" in text
+    assert kb.inline_keyboard[0][0].text.startswith("1. 📺 ")
+
+    card, card_kb = mod.render_card(items[0], is_admin=False)
+    assert "Тип: 📺 сериал" in card
+    assert f"trt:k:{H_ALICE}" in [b.callback_data for row in card_kb.inline_keyboard for b in row]
+
+
+async def test_kind_prompt_offers_only_other_kinds(db: StateDb) -> None:
+    cq = _cq(f"trt:k:{H_BOB}", BOB)
+    await _call(cq, _rtorrent(ROWS), db)
+    (text,), kwargs = cq.message.edit_text.call_args
+    assert "🎬 фильм" in text
+    callbacks = [b.callback_data for row in kwargs["reply_markup"].inline_keyboard for b in row]
+    assert callbacks == [f"trt:ks:{H_BOB}", f"trt:kc:{H_BOB}", f"trt:s:{H_BOB}"]
+    assert all(len(c.encode()) <= 64 for c in callbacks)
+
+
+async def test_change_kind_moves_purges_and_requeues_registered_row(db: StateDb) -> None:
+    """Bob's film was really a series: registered as one movie record."""
+    dl = db.get_download_by_hash(H_BOB)
+    assert dl is not None
+    db.insert_watch_records(
+        dl.id, [{"id": "rt-222", "watch_url": "u", "stream_url": "s", "file_path": "/Movie/f"}]
+    )
+    db.mark_registered(dl.id)
+    rt = _rtorrent(ROWS)
+    rt.move_download.return_value = {
+        "moved": True,
+        "download": {**_rt_row(H_BOB, "Film", state="complete", done=100), "kind": "series"},
+        "error": None,
+    }
+    media_watch = AsyncMock()
+    cq = _cq(f"trt:ks:{H_BOB}", BOB)
+
+    await _call(cq, rt, db, media_watch=media_watch)
+
+    rt.move_download.assert_awaited_once_with(H_BOB, kind="series", tg_user_id=BOB)
+    media_watch.delete.assert_awaited_once_with("rt-222", purge=True)
+    row = db.get_download_by_hash(H_BOB)
+    assert row is not None and row.kind == "series"
+    # Back in the poller's queue, old links gone.
+    assert row.state == "downloading" and row.register_attempts == 0
+    assert db.list_watch_records(row.id) == []
+    assert [d.download.info_hash for d in db.list_pending()].count(H_BOB) == 1
+    (text,), _ = cq.message.edit_text.call_args
+    assert "Тип изменён: 📺 сериал" in text and "Новые ссылки" in text
+    assert "Тип: 📺 сериал" in text
+
+
+async def test_change_kind_of_in_flight_download_skips_purge(db: StateDb) -> None:
+    rt = _rtorrent(ROWS)
+    rt.move_download.return_value = {"moved": True, "download": None, "error": None}
+    media_watch = AsyncMock()
+    cq = _cq(f"trt:km:{H_ALICE}", ALICE)
+
+    await _call(cq, rt, db, media_watch=media_watch)
+
+    media_watch.delete.assert_not_awaited()
+    row = db.get_download_by_hash(H_ALICE)
+    assert row is not None and row.kind == "movie" and row.state == "downloading"
+    (text,), _ = cq.message.edit_text.call_args
+    assert "Новые ссылки" not in text
+
+
+async def test_change_kind_error_leaves_everything_as_is(db: StateDb) -> None:
+    rt = _rtorrent(ROWS)
+    rt.move_download.return_value = {
+        "moved": False,
+        "error": {"code": "unsafe_path", "message": "destination already exists"},
+    }
+    media_watch = AsyncMock()
+    cq = _cq(f"trt:ks:{H_BOB}", BOB)
+
+    await _call(cq, rt, db, media_watch=media_watch)
+
+    media_watch.delete.assert_not_awaited()
+    row = db.get_download_by_hash(H_BOB)
+    assert row is not None and row.kind == "movie"
+    (text,), _ = cq.message.edit_text.call_args
+    assert "destination already exists" in text
+
+
+async def test_change_kind_to_current_kind_is_refused(db: StateDb) -> None:
+    rt = _rtorrent(ROWS)
+    cq = _cq(f"trt:km:{H_BOB}", BOB)
+    await _call(cq, rt, db)
+    rt.move_download.assert_not_awaited()
+    assert cq.answer.call_args.kwargs.get("show_alert") is True
+
+
+async def test_user_cannot_change_kind_of_foreign_download(db: StateDb) -> None:
+    rt = _rtorrent(ROWS)
+    cq = _cq(f"trt:ks:{H_BOB}", ALICE)
+    await _call(cq, rt, db)
+    rt.move_download.assert_not_awaited()
+
+
+async def test_admin_moves_torrent_added_by_hand(db: StateDb) -> None:
+    rt = _rtorrent(ROWS)
+    rt.move_download.return_value = {"moved": True, "download": None, "error": None}
+    media_watch = AsyncMock()
+    cq = _cq(f"trt:ks:{H_FOREIGN}", ADMIN)
+    await _call(cq, rt, db, media_watch=media_watch)
+    rt.move_download.assert_awaited_once_with(H_FOREIGN, kind="series", tg_user_id=ADMIN)
+    media_watch.delete.assert_not_awaited()

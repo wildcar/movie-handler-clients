@@ -19,7 +19,7 @@ free text             → search_movie → list → get_movie_details → card:
   [⬇️ Скачать]         → rutracker search → pick a release → confirm
                          (series: season picker first)
   [← К списку]        → re-render the previous search
-rutracker topic URL   → get_topic_info → match metadata → confirm
+rutracker topic URL   → get_topic_info → match metadata → confirm (kind detected from the release)
 video URL (YouTube/…) → probe (yt-dlp-mcp) → preview card → confirm
 ```
 

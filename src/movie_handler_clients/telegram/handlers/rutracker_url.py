@@ -8,6 +8,16 @@ clean it down to a ``Name (Year)`` form, run a metadata search, and surface:
 - several candidates → buttons «Это X» / «Это Y» / «Скачать без привязки»
 - no candidates    → preview + ``tdl:`` confirm with empty imdb (rt-only id)
 
+A pick from the direct tracker search (``rtp:<topic_id>``, see
+``rutracker_search``) enters the same lookup, as if its link were pasted.
+
+Every confirm button carries the media kind. It is read off the release
+itself (title markers such as «Сезон: 1», the forum name) and reconciled
+with the matched card; the message shows it and offers to change it, and
+when nothing tells — an unlinked release from an unhelpful forum — the
+user is asked to pick movie / series / cartoon instead of the bot
+silently filing a series under movies.
+
 The actual .torrent fetch and rtorrent push happens in
 ``details.on_torrent_confirm`` (callback ``tdl:``); this module only wedges
 the URL flow into the search → preview pipeline. The composite media id
@@ -26,9 +36,14 @@ from aiogram.types import CallbackQuery, InaccessibleMessage, Message, User
 
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError, MovieMetadataMCPClient
+from ...core.media_kind import Kind, as_kind, detect_kind, kind_label, resolve_kind
 from ...core.torrent_client import RutrackerTorrentMCPClient
 from ..challenge import maybe_handle_challenge
-from ..keyboards import rutracker_url_candidates_keyboard, torrent_confirm_keyboard
+from ..keyboards import (
+    kind_choice_keyboard,
+    rutracker_url_candidates_keyboard,
+    torrent_confirm_keyboard,
+)
 from ..movie_meta_cache import MovieMetaCache
 from ..title_cache import TitleCache
 
@@ -76,7 +91,7 @@ async def on_rutracker_url(
     if topic_id is None:
         return  # filter said yes, regex says no — nothing to do
     tg_user_id = message.from_user.id if message.from_user else None
-    await _run_topic_lookup(
+    await run_topic_lookup(
         message,
         topic_id,
         tg_user_id,
@@ -89,7 +104,7 @@ async def on_rutracker_url(
     )
 
 
-async def _run_topic_lookup(
+async def run_topic_lookup(
     target: Message,
     topic_id: int,
     tg_user_id: int | None,
@@ -147,6 +162,13 @@ async def _run_topic_lookup(
         return
 
     display_title, search_title, year = _clean_topic_title(raw_title)
+    forum_name = topic.get("forum_name")
+    detected = detect_kind(raw_title, forum_name if isinstance(forum_name, str) else None)
+    # The unlinked download has no imdb id to key the caches on: stash the
+    # cleaned title under ``rt-<topic_id>`` so the `tdl:` confirm can store
+    # «Название (год)» instead of the raw .torrent name.
+    title_cache.put(f"rt-{topic_id}", display_title, year, detected)
+
     candidates = await _find_candidates(mcp, search_title, year, tg_user_id=tg_user_id)
     # Pre-populate caches so the downstream `tdl:` confirm picks up the
     # right kind/poster without re-fetching.
@@ -154,18 +176,16 @@ async def _run_topic_lookup(
         imdb = str(c.get("imdb_id") or "")
         if not imdb:
             continue
-        raw_kind = c.get("kind")
         # Preserve cartoon → cartoon and series → series; anything else
         # (None, unknown) falls back to movie. The previous logic
         # downgraded cartoon to movie, which then defeated the per-kind
         # routing on rtorrent-mcp and the media-watch episode-suffix
         # detection.
-        cached_kind = raw_kind if raw_kind in ("movie", "series", "cartoon") else "movie"
         title_cache.put(
             imdb,
             str(c.get("title") or ""),
             int(c["year"]) if isinstance(c.get("year"), int) else None,
-            cached_kind,  # type: ignore[arg-type]
+            as_kind(c.get("kind")) or "movie",
         )
         movie_meta_cache.put(
             imdb,
@@ -179,32 +199,78 @@ async def _run_topic_lookup(
     if len(candidates) == 1:
         only = candidates[0]
         imdb_id = str(only.get("imdb_id") or "")
+        kind = resolve_kind(detected, as_kind(only.get("kind")) or "movie")
         await pending.edit_text(
-            t(
-                "download.confirm_message",
-                title=_esc(pretty_title),
-                url=_topic_url(topic_id),
-            ),
+            t("download.confirm_message", title=_esc(pretty_title), url=_topic_url(topic_id))
+            + _kind_line(kind),
             parse_mode="HTML",
-            reply_markup=torrent_confirm_keyboard(topic_id, imdb_id),
+            reply_markup=torrent_confirm_keyboard(
+                topic_id, imdb_id, kind=kind, allow_kind_change=True
+            ),
             disable_web_page_preview=True,
         )
         return
 
     if not candidates:
+        # Nothing in the metadata sources: the release is all we have.
+        # A recognised kind gets a one-tap confirm (plus «Изменить тип»);
+        # an unrecognised one is asked for outright.
         await pending.edit_text(
-            t("rt_url.no_match_header", title=_esc(pretty_title)),
+            t("rt_url.no_match_header", title=_esc(pretty_title)) + _kind_line(detected),
             parse_mode="HTML",
-            reply_markup=torrent_confirm_keyboard(topic_id, ""),
+            reply_markup=(
+                torrent_confirm_keyboard(topic_id, "", kind=detected, allow_kind_change=True)
+                if detected
+                else kind_choice_keyboard(topic_id, "")
+            ),
             disable_web_page_preview=True,
         )
         return
 
     await pending.edit_text(
-        t("rt_url.candidates_header", title=_esc(pretty_title)),
+        t("rt_url.candidates_header", title=_esc(pretty_title))
+        + (_kind_line(detected) if detected else ""),
         parse_mode="HTML",
-        reply_markup=rutracker_url_candidates_keyboard(topic_id, candidates),
+        reply_markup=rutracker_url_candidates_keyboard(
+            topic_id, candidates, detected_kind=detected
+        ),
         disable_web_page_preview=True,
+    )
+
+
+def _kind_line(kind: Kind | None) -> str:
+    """Trailing «Тип: 📺 сериал» paragraph, or the ask-to-pick prompt."""
+    if kind is None:
+        return "\n\n" + t("download.kind_ask_line")
+    return "\n\n" + t("download.kind_line", kind=kind_label(kind))
+
+
+@router.callback_query(F.data.startswith("rtp:"))
+async def on_search_pick(
+    cq: CallbackQuery,
+    torrent: RutrackerTorrentMCPClient | None,
+    mcp: MovieMetadataMCPClient,
+    title_cache: TitleCache,
+    movie_meta_cache: MovieMetaCache,
+    admin_user_ids: set[int],
+) -> None:
+    """A numbered pick from the direct tracker search: `rtp:<topic_id>`.
+    From here on it is a pasted topic link."""
+    tail = (cq.data or "")[4:]
+    if not tail.isdigit() or cq.message is None or isinstance(cq.message, InaccessibleMessage):
+        await cq.answer()
+        return
+    await cq.answer()
+    await run_topic_lookup(
+        cq.message,
+        int(tail),
+        cq.from_user.id if cq.from_user else None,
+        torrent,
+        mcp,
+        title_cache,
+        movie_meta_cache,
+        admin_user_ids,
+        requester=cq.from_user,
     )
 
 
@@ -225,7 +291,7 @@ async def _retry_topic_lookup(
     await cq.answer(t("challenge.retrying"))
     if cq.message is None or isinstance(cq.message, InaccessibleMessage):
         return
-    await _run_topic_lookup(
+    await run_topic_lookup(
         cq.message,
         topic_id,
         cq.from_user.id if cq.from_user else None,

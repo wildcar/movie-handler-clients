@@ -3,8 +3,8 @@
 Admins see every download in rtorrent's session (including ones added by
 hand through ruTorrent); everyone else sees only the downloads they
 started through the bot (``state.sqlite`` rows, yt-dlp excluded). The list
-shows name, state and percent done; tapping a row opens a card with three
-actions:
+shows kind (🎬 / 📺 / 🎨), name, state and percent done; tapping a row
+opens a card with four actions:
 
 - **Удалить раздачу** — ``remove`` without data: rtorrent forgets the
   download, files and watch links stay.
@@ -14,10 +14,16 @@ actions:
 - **Обновить** — re-fetch the .torrent from rutracker; if its info-hash
   changed, ``replace_torrent`` swaps it in rtorrent (data on disk reused)
   and the bot row follows the new hash so the poller re-registers it.
+- **Изменить тип** — re-file a download that landed in the wrong library
+  (a series under movies): ``move_download`` renames the payload into the
+  other kind's directory, the old media-watch records are purged and the
+  bot row goes back to the poller, which registers it under the new kind
+  (per-episode records for a series) and sends fresh links.
 
 Callback data: ``trt:<op>:<arg>`` — ``l`` list page, ``s`` card,
 ``d``/``D`` ask to delete (keep / with files), ``dy``/``Dy`` confirmed,
-``u`` update. ``<arg>`` is the 40-char info-hash (or the page number),
+``u`` update, ``k`` ask for the new kind, ``km``/``ks``/``kc`` move to
+movie / series / cartoon. ``<arg>`` is the 40-char info-hash (or the page number),
 which keeps every payload under Telegram's 64-byte limit. Every action
 re-checks ownership: a forwarded or stale button grants nothing.
 """
@@ -42,6 +48,15 @@ from aiogram.types import (
 
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError
+from ...core.media_kind import (
+    KINDS,
+    Kind,
+    as_kind,
+    kind_code,
+    kind_from_code,
+    kind_icon,
+    kind_label,
+)
 from ...core.media_watch_client import MediaWatchClient, MediaWatchError
 from ...core.rtorrent_client import RtorrentMCPClient
 from ...core.state_db import Download, StateDb, User
@@ -83,6 +98,16 @@ class TorrentItem:
         if self.torrent.get("state") == "complete":
             return 100.0
         return round(done / size * 100, 1) if size > 0 else 0.0
+
+    @property
+    def kind(self) -> Kind | None:
+        """The bot row's kind — it drives registration — else the per-kind
+        directory rtorrent-mcp found the payload in (foreign torrents)."""
+        if self.download is not None:
+            known = as_kind(self.download.kind)
+            if known is not None:
+                return known
+        return as_kind(self.torrent.get("kind"))
 
     @property
     def topic_id(self) -> int | None:
@@ -202,12 +227,17 @@ def render_list(
     for idx, item in enumerate(chunk, start=page * PAGE_SIZE + 1):
         icon, label = _state_label(item)
         owner = f" · 👤 {_esc(_owner_label(item))}" if is_admin else ""
+        kind = kind_icon(item.kind)
         lines.append(
-            f"{idx}. {icon} <b>{_esc(item.name)}</b>\n    {item.percent}% · {label}{owner}"
+            f"{idx}. {kind} <b>{_esc(item.name)}</b>\n    {icon} {item.percent}% · {label}{owner}"
         )
         short = item.name if len(item.name) <= _BUTTON_NAME_LIMIT else item.name[:39] + "…"
         buttons.append(
-            [InlineKeyboardButton(text=f"{idx}. {short}", callback_data=f"trt:s:{item.hash}")]
+            [
+                InlineKeyboardButton(
+                    text=f"{idx}. {kind} {short}", callback_data=f"trt:s:{item.hash}"
+                )
+            ]
         )
     nav: list[InlineKeyboardButton] = []
     if page > 0:
@@ -225,6 +255,7 @@ def render_card(item: TorrentItem, *, is_admin: bool) -> tuple[str, InlineKeyboa
     lines = [
         f"{icon} <b>{_esc(item.name)}</b>",
         "",
+        t("torrents.card.kind", kind=kind_label(item.kind)),
         t("torrents.card.state", state=label, pct=item.percent),
         t("torrents.card.size", size=_human_size(size)),
     ]
@@ -244,6 +275,7 @@ def render_card(item: TorrentItem, *, is_admin: bool) -> tuple[str, InlineKeyboa
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text=t("torrents.btn.update"), callback_data=f"trt:u:{h}")],
+            [InlineKeyboardButton(text=t("torrents.btn.kind"), callback_data=f"trt:k:{h}")],
             [InlineKeyboardButton(text=t("torrents.btn.remove"), callback_data=f"trt:d:{h}")],
             [InlineKeyboardButton(text=t("torrents.btn.remove_data"), callback_data=f"trt:D:{h}")],
             [InlineKeyboardButton(text=t("torrents.btn.back"), callback_data="trt:l:0")],
@@ -263,6 +295,24 @@ def _confirm_kb(op: str, hash_: str) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def _kind_kb(item: TorrentItem) -> InlineKeyboardMarkup:
+    """One «Перенести в: …» button per kind other than the current one."""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=t("torrents.btn.kind_to", kind=kind_label(kind)),
+                callback_data=f"trt:k{kind_code(kind)}:{item.hash}",
+            )
+        ]
+        for kind in KINDS
+        if kind != item.kind
+    ]
+    rows.append(
+        [InlineKeyboardButton(text=t("torrents.btn.cancel"), callback_data=f"trt:s:{item.hash}")]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _back_kb() -> InlineKeyboardMarkup:
@@ -356,6 +406,32 @@ async def on_torrents_callback(
             progress = "torrents.removing_data" if op == "Dy" else "torrents.removing_progress"
             await _edit(message, t(progress, name=_esc(item.name)), None)
             await _remove(message, rtorrent, state_db, media_watch, item, op == "Dy", tg_user_id)
+        elif op == "k":
+            await _edit(
+                message,
+                t("torrents.kind_ask", name=_esc(item.name), kind=kind_label(item.kind)),
+                _kind_kb(item),
+            )
+            await cq.answer()
+        elif len(op) == 2 and op[0] == "k" and (new_kind := kind_from_code(op[1])) is not None:
+            if new_kind == item.kind:
+                await cq.answer(t("torrents.kind_same"), show_alert=True)
+                return
+            await cq.answer(t("torrents.kind_moving"))
+            # Same reasoning as deletion: swap the buttons for a progress
+            # line right away so a second tap can't start a second move.
+            await _edit(
+                message,
+                t(
+                    "torrents.kind_moving_progress",
+                    name=_esc(item.name),
+                    kind=kind_label(new_kind),
+                ),
+                None,
+            )
+            await _change_kind(
+                message, rtorrent, state_db, media_watch, item, new_kind, tg_user_id, is_admin
+            )
         elif op == "u":
             await cq.answer(t("torrents.updating"))
             await _edit(message, t("torrents.updating_progress", name=_esc(item.name)), None)
@@ -424,6 +500,76 @@ async def _remove(
         text = t("torrents.removed", name=_esc(item.name))
     log.info("torrents.removed", hash=item.hash, delete_data=delete_data, by=tg_user_id)
     await _edit(message, text, _back_kb())
+
+
+async def _change_kind(
+    message: Message,
+    rtorrent: RtorrentMCPClient,
+    state_db: StateDb,
+    media_watch: MediaWatchClient | None,
+    item: TorrentItem,
+    new_kind: Kind,
+    tg_user_id: int,
+    is_admin: bool,
+) -> None:
+    """Re-file ``item`` under ``new_kind``: move the payload, then redo
+    everything that was derived from the old kind.
+
+    Order matters. The move goes first — if it fails nothing else has
+    changed and the card simply reports the error. Only then are the old
+    media-watch records purged (a movie registration of a series folder
+    is one record for its largest episode plus a remuxed copy of it; both
+    are garbage now) and the bot row handed back to the poller, which
+    registers the new path under the new kind within a minute.
+    """
+    try:
+        payload = await rtorrent.move_download(item.hash, kind=new_kind, tg_user_id=tg_user_id)
+    except MCPClientError as exc:
+        log.warning("torrents.move_failed", hash=item.hash, error=str(exc))
+        await _edit(message, t("torrents.kind_error", detail=_esc(str(exc))), _back_kb())
+        return
+    if err := payload.get("error"):
+        detail = err.get("message") if isinstance(err, dict) else str(err)
+        log.warning("torrents.move_tool_error", hash=item.hash, error=err)
+        await _edit(message, t("torrents.kind_error", detail=_esc(str(detail))), _back_kb())
+        return
+
+    dl = item.download
+    reregister = False
+    if dl is not None:
+        # Rows that already went through registration own records on
+        # media-watch; an in-flight row has none yet.
+        if dl.state != "downloading":
+            reregister = True
+            if media_watch is not None:
+                try:
+                    await media_watch.delete(dl.media_id, purge=True)
+                except (MediaWatchError, MCPClientError, OSError, RuntimeError) as exc:
+                    # Not fatal: stale records point at the old path and
+                    # fall to media-watch's hourly sweep.
+                    log.warning("torrents.kind_purge_failed", media_id=dl.media_id, error=str(exc))
+        state_db.change_download_kind(dl.id, new_kind)
+    log.info(
+        "torrents.kind_changed",
+        hash=item.hash,
+        old=item.kind,
+        new=new_kind,
+        moved=bool(payload.get("moved")),
+        by=tg_user_id,
+    )
+
+    moved = payload.get("download")
+    new_item = TorrentItem(
+        torrent={**item.torrent, **moved} if isinstance(moved, dict) else item.torrent,
+        download=state_db.get_download_by_hash(item.hash) if dl is not None else None,
+        owner=item.owner,
+    )
+    done_key = "torrents.kind_done" if payload.get("moved") else "torrents.kind_done_in_place"
+    head = t(done_key, kind=kind_label(new_kind))
+    if reregister:
+        head += "\n" + t("torrents.kind_reregister")
+    text, kb = render_card(new_item, is_admin=is_admin)
+    await _edit(message, head + "\n\n" + text, kb)
 
 
 async def _update(

@@ -16,6 +16,7 @@ from ...core.formatters import (
 )
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError, MovieMetadataMCPClient
+from ...core.media_kind import kind_from_code
 from ...core.rtorrent_client import RtorrentMCPClient
 from ...core.state_db import StateDb
 from ...core.torrent_client import RutrackerTorrentMCPClient
@@ -23,6 +24,7 @@ from ...core.trailer_client import MovieTrailerMCPClient
 from ..challenge import maybe_handle_challenge
 from ..keyboards import (
     details_keyboard,
+    kind_choice_keyboard,
     search_results_keyboard,
     season_picker_keyboard,
     torrent_confirm_keyboard,
@@ -449,6 +451,7 @@ async def _run_torrent_search(
 async def on_torrent_pick(
     cq: CallbackQuery,
     torrent_cache: TorrentCache,
+    title_cache: TitleCache,
 ) -> None:
     """First step: show the user the full release title with a link to
     the rutracker topic, then offer a single «Скачать» button. We don't
@@ -463,6 +466,12 @@ async def on_torrent_pick(
         await cq.answer()
         return
     imdb_id = parts[2] if len(parts) > 2 else ""
+
+    # Carry the card's kind in the confirm button: the title cache is
+    # in-memory, and a restart between preview and confirm used to send
+    # a series to the default (movie) directory.
+    cached_title = title_cache.get(imdb_id) if imdb_id else None
+    kind = cached_title[2] if cached_title else None
 
     full_title = ""
     cached_results = torrent_cache.get(imdb_id) if imdb_id else None
@@ -488,9 +497,28 @@ async def on_torrent_pick(
     await cq.message.answer(
         text,
         parse_mode="HTML",
-        reply_markup=torrent_confirm_keyboard(topic_id, imdb_id),
+        reply_markup=torrent_confirm_keyboard(topic_id, imdb_id, kind=kind),
         disable_web_page_preview=True,
     )
+
+
+@router.callback_query(F.data.startswith("tdk:"))
+async def on_kind_choice(cq: CallbackQuery) -> None:
+    """«Изменить тип» / «Скачать без привязки» with an unknown kind: swap
+    the keyboard for the movie / series / cartoon picker. Callback shape
+    is `tdk:<topic_id>[:<imdb_id>]`; each picker button is a `tdl:`."""
+    parts = (cq.data or "").split(":")
+    if len(parts) < 2 or not parts[1].isdigit() or cq.message is None:
+        await cq.answer()
+        return
+    imdb_id = parts[2] if len(parts) > 2 else ""
+    try:
+        await cq.message.edit_reply_markup(  # type: ignore[union-attr]
+            reply_markup=kind_choice_keyboard(int(parts[1]), imdb_id)
+        )
+    except Exception as exc:
+        log.debug("download.kind_choice_edit_failed", error=str(exc))
+    await cq.answer()
 
 
 @router.callback_query(F.data.startswith("tdl:"))
@@ -504,8 +532,9 @@ async def on_torrent_confirm(
     admin_user_ids: set[int],
 ) -> None:
     """Second step: actually fetch the .torrent and push it to rtorrent.
-    Callback shape is `tdl:<topic_id>:<imdb_id>`."""
-    parts = (cq.data or "").split(":", 2)
+    Callback shape is `tdl:<topic_id>[:<imdb_id>[:<kind code>]]` — the
+    imdb slot is empty for an unlinked download (`tdl:123::s`)."""
+    parts = (cq.data or "").split(":")
     if len(parts) < 2:
         await cq.answer()
         return
@@ -515,6 +544,7 @@ async def on_torrent_confirm(
         await cq.answer()
         return
     imdb_id = parts[2] if len(parts) > 2 else ""
+    kind_override = kind_from_code(parts[3]) if len(parts) > 3 else None
     await _run_torrent_confirm(
         cq,
         topic_id,
@@ -525,6 +555,7 @@ async def on_torrent_confirm(
         movie_meta_cache,
         state_db,
         admin_user_ids,
+        kind_override=kind_override,
     )
 
 
@@ -538,12 +569,17 @@ async def _run_torrent_confirm(
     movie_meta_cache: MovieMetaCache,
     state_db: StateDb,
     admin_user_ids: set[int],
+    *,
+    kind_override: Kind | None = None,
 ) -> None:
     """Fetch the .torrent and push it on — the body of the `tdl:` confirm.
 
     Split out of the handler so a challenge hand-off can replay it from
     the «Проверку прошёл» button, whose callback query carries no topic of
     its own.
+
+    ``kind_override`` is the kind the confirm button carried; it wins over
+    the title cache, which only knows what the metadata card said.
     """
     tg_user_id = cq.from_user.id if cq.from_user else None
 
@@ -589,6 +625,7 @@ async def _run_torrent_confirm(
                 movie_meta_cache,
                 state_db,
                 admin_user_ids,
+                kind_override=kind_override,
             ),
         ):
             await cq.message.answer(t("download.error", detail=_err_msg(err)))
@@ -603,12 +640,14 @@ async def _run_torrent_confirm(
 
     # Prefer sending the torrent to the media server; fall back to
     # shipping the .torrent as a Telegram document only when rtorrent-mcp
-    # is not configured or errors out. Cached kind (movie/series) routes
-    # the payload to the matching /mnt/storage/Media/Video/{Movie,Series}
-    # directory on the server side.
-    kind: Kind | None = None
-    cached = title_cache.get(imdb_id) if imdb_id else None
-    if cached is not None:
+    # is not configured or errors out. The kind (movie/series/cartoon)
+    # routes the payload to the matching /mnt/storage/Media/Video/…
+    # directory on the server side. An unlinked download has no imdb id;
+    # the topic-lookup flow caches its title under ``rt-<topic_id>``.
+    title_key = imdb_id or f"rt-{topic_id}"
+    kind: Kind | None = kind_override
+    cached = title_cache.get(title_key)
+    if kind is None and cached is not None:
         kind = cached[2]
 
     if rtorrent is not None:
@@ -622,6 +661,7 @@ async def _run_torrent_confirm(
             kind=kind,
             media_id=f"rt-{topic_id}",
             imdb_id=imdb_id or None,
+            title_key=title_key,
             title_cache=title_cache,
             movie_meta_cache=movie_meta_cache,
             comment=source_url,
@@ -647,6 +687,7 @@ async def _try_send_to_rtorrent(
     kind: Kind | None,
     media_id: str,
     imdb_id: str | None,
+    title_key: str,
     title_cache: TitleCache,
     movie_meta_cache: MovieMetaCache,
     comment: str | None = None,
@@ -690,7 +731,7 @@ async def _try_send_to_rtorrent(
         # Prefer the human title from the metadata card (e.g. «Короткометражка
         # Marvel: Агент Картер») over rtorrent's release name (which is just
         # the .torrent filename). Filename only kicks in if metadata is gone.
-        cached_title = title_cache.get(imdb_id) if imdb_id else None
+        cached_title = title_cache.get(title_key)
         human_title = ""
         if cached_title and cached_title[0]:
             human_title = cached_title[0]
@@ -710,7 +751,10 @@ async def _try_send_to_rtorrent(
             source="rutracker",
         )
 
-    dest_key = "download.sent_to_server_series" if kind == "series" else "download.sent_to_server"
+    dest_key = {
+        "series": "download.sent_to_server_series",
+        "cartoon": "download.sent_to_server_cartoon",
+    }.get(kind or "", "download.sent_to_server")
     from html import escape as _esc
 
     message = t(dest_key, name=_esc(name)) if name else t("download.sent_to_server_noname")

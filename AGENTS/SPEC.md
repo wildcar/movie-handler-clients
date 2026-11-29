@@ -59,10 +59,17 @@ Platform-agnostic so future web/VK frontends reuse it:
 
 Three ways to start a download; all converge on the same confirm + poller path.
 
-- **(a) Free-text search** → metadata → torrent picker → confirm.
+- **(a) Free-text search** → metadata → torrent picker → confirm. Every answer
+  ends with «Искать на rutracker» (`rts:<query_id>`, `handlers/rutracker_search.py`)
+  — the only row when metadata found nothing or failed. It runs the cleaned query
+  (quotes and «сериал/фильм» hints stripped) against the tracker at `limit=50` and
+  lists the 10 best-seeded releases by full title, numbered, with a kind icon, size
+  and seeders (non-admin size caps apply, per detected kind). A number button
+  (`rtp:<topic_id>`) continues as entry point (b).
 - **(b) Pasted rutracker topic URL** (`handlers/rutracker_url.py`) → `get_topic_info`
   → metadata search on the cleaned title → match candidates → confirm. Router
   registered **before** `search` so the broad text filter doesn't swallow URLs.
+  Also the landing point of a pick from the direct tracker search.
 - **(c) Pasted any-yt-dlp URL** (`handlers/youtube_url.py`) → `probe` → preview →
   confirm. Broad `https?://…`; registered **after** rutracker so its links don't
   double-fire. `?list=` → `list_playlist` (plain-text list). Live streams refused.
@@ -79,10 +86,41 @@ Three ways to start a download; all converge on the same confirm + poller path.
   frozen bot. Genuine cancellation (shutdown) is logged and re-raised, not
   turned into user-facing copy.
 
-(a) and (b) join the `tdl:<topic_id>:<imdb_id>` confirm callback → rutracker
-`.torrent` fetch → `rtorrent.add_torrent` (with `kind` → destination dir). (c)
+(a) and (b) join the `tdl:<topic_id>[:<imdb_id>[:<kind code>]]` confirm callback →
+rutracker `.torrent` fetch → `rtorrent.add_torrent` (with `kind` → destination
+dir). (c)
 goes through `ydl:<token>` (token from `ydl_cache`, to fit Telegram's 64-byte
 `callback_data`) → `yt-dlp-mcp.start_download`. Both insert a `downloads` row.
+
+## Media kind
+
+`core/media_kind.py`. The kind (`movie | series | cartoon`) picks the rtorrent
+directory and the media-watch registration mode (one file vs one record per
+episode), so a wrong one files a series under movies and registers its largest
+episode as "the film".
+
+- **Carried in the confirm button** as a one-letter code (`m`/`s`/`c`), which wins
+  over the in-memory title cache — a restart between preview and confirm, or an
+  unlinked download with no imdb id, no longer falls back to the default dir.
+  Buttons without a code (sent before 2026-11-29) still use the cache.
+- **Card flow (a):** the code is the card's kind (search result, `cartoon` from
+  details).
+- **Topic flow (b):** `detect_kind(title, forum_name)` reads the release —
+  season/episode markers in the title («Сезон: 1», «Серии: 1-8 из 8», `[01-05 из
+  05]`, `S01E02`) → series, whatever the forum; else the forum name («…сериалы»,
+  «Мультсериалы» → series; «…мультфильмы», «Аниме» → cartoon; «…кино», «…фильмы»
+  → movie); else unknown. `resolve_kind` reconciles it with a matched card:
+  series evidence on the release wins, a `cartoon` card survives a «кино» forum,
+  otherwise release first, card second.
+- The confirm message shows «Тип: 📺 сериал» and an «Изменить тип» button
+  (`tdk:<topic_id>[:<imdb_id>]`) that swaps the keyboard for «Скачать как фильм /
+  сериал / мультфильм». Unlinked and undetected → that picker is shown outright
+  (the bot asks instead of guessing). With several candidates each button carries
+  its own resolved kind; «Скачать без привязки» uses the detected kind or opens
+  the picker.
+- An unlinked download stores the cleaned topic title («Название (год)», cached
+  under `rt-<topic_id>`) rather than the raw .torrent name.
+- Wrong anyway → «Изменить тип» in `/torrents` (below).
 
 ## Search → confirm pipeline
 
@@ -165,8 +203,10 @@ Admins additionally get `/notify_toggle` and `/global_list` via per-chat
 - `/torrents` — manage rtorrent downloads (`handlers/torrents.py`). Admins see
   every download in rtorrent's session (owner shown, «не через бота» for ones added
   by hand); users see only their own `state.sqlite` rows (non-yt-dlp, not
-  cancelled) that are still in rtorrent. Paginated list (8/page): name, state,
-  percent; tap → card with three actions, each re-checking ownership:
+  cancelled) that are still in rtorrent. Paginated list (8/page): kind icon
+  (🎬/📺/🎨 — the bot row's kind, else `Download.kind` from rtorrent-mcp, else ❔),
+  name, state, percent; tap → card (with «Тип: …») and four actions, each
+  re-checking ownership:
   - «Удалить раздачу» → `rtorrent.remove` (files kept); an in-flight row becomes
     `cancelled`, a registered one stays in `/list`.
   - «Удалить вместе с файлами» → `rtorrent.remove(delete_data=True)` (server-side
@@ -179,6 +219,14 @@ Admins additionally get `/notify_toggle` and `/global_list` via per-chat
     → «не изменился»; changed → `state_db.replace_download_hash` (row back to
     `downloading`, poller re-registers idempotently). Cloudflare challenges go
     through the usual hand-off with retry.
+  - «Изменить тип» (`trt:k:` → `trt:km:`/`ks:`/`kc:`) → `rtorrent.move_download`
+    (payload renamed into the other kind's dir; in-flight downloads continue
+    there). Only after a successful move: for a row that already went through
+    registration, media-watch `DELETE …?purge=1` (the old records and their share
+    mp4s are wrong for the new kind) and `state_db.change_download_kind` — kind
+    updated, watch records dropped, row back to `downloading`, so the poller
+    re-registers under the new kind within a minute and sends new links. A torrent
+    without a bot row is just moved.
   Both deletions ask for confirmation. Callback data `trt:<op>:<hash|page>`.
 - `/whoami` — user id + admin flag (hidden).
 - `/notify_toggle` (admin) — flip per-admin DM-on-any-completion.
@@ -190,14 +238,15 @@ Admins additionally get `/notify_toggle` and `/global_list` via per-chat
 ```
 src/movie_handler_clients/
   core/         config, logging_conf, i18n, formatters, mcp_client, traffic_log,
-                state_db, trailer_client, torrent_client, rtorrent_client,
-                yt_dlp_client, media_watch_client
+                state_db, media_kind, trailer_client, torrent_client,
+                rtorrent_client, yt_dlp_client, media_watch_client
   telegram/
     bot.py      entrypoint: routers, MCP clients + supervisors + admin notifier,
                 set_my_commands, 60 s completion poller + ~hourly prune
     keyboards.py, *_cache.py (search/title/torrent/trailer/movie_meta/ydl)
-    handlers/   search, details, status, list, torrents, whoami, admin
-                (notify_toggle/global_list), rutracker_url, youtube_url
+    handlers/   search, rutracker_search, details, status, list, torrents,
+                whoami, admin (notify_toggle/global_list), rutracker_url,
+                youtube_url
 deploy/         systemd units (movie-handler-telegram + per-MCP) + update.sh
 tests/          unit/ (handlers, formatters, traffic log, caches, completion flow),
                 integration/ (live Telegram getMe + MCP tools/list, opt-in)

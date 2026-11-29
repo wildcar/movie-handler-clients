@@ -674,6 +674,30 @@ class StateDb:
                 (new_hash, now, download_id),
             )
 
+    def change_download_kind(self, download_id: int, kind: str) -> None:
+        """Re-file a download under another kind (movie ↔ series ↔ cartoon).
+
+        The kind decides how media-watch registers the payload, so the old
+        watch records are dropped and the row goes back to ``downloading``:
+        the poller registers it afresh — one record per episode for a
+        series, a single one otherwise — and sends the owner new links. An
+        in-flight row simply keeps downloading under the new kind."""
+        now = _now_iso()
+        with self._tx() as cur:
+            cur.execute("DELETE FROM watch_records WHERE download_id=?", (download_id,))
+            cur.execute(
+                """
+                UPDATE downloads
+                   SET kind=?,
+                       state='downloading',
+                       state_message='',
+                       register_attempts=0,
+                       updated_at=?
+                 WHERE id=?
+                """,
+                (kind, now, download_id),
+            )
+
     def delete_download(self, download_id: int) -> None:
         """Forget a download entirely (its watch_records cascade). Used when
         the payload itself was deleted, so /list must not show it."""

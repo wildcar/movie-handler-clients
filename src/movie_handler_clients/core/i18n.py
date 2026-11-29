@@ -21,6 +21,15 @@ RU: Final[dict[str, str]] = {
     "search.results_header": "«{query}»:",
     "search.section.movies": "🎦 Фильмы:",
     "search.section.series": "🧼 Сериалы:",
+    "search.rutracker_button": "🔎 Искать на rutracker",
+    "search.no_results_hint": "Можно поискать раздачу напрямую на rutracker.",
+    "rt_search.header": "🔎 rutracker, «<b>{query}</b>» — раздач: {n}. Выберите номер:",
+    "rt_search.item": '{n}. {icon} <a href="{url}">{title}</a>\n    {size} · раздают {seeders}',
+    "rt_search.expired": "Запрос устарел — пришлите название ещё раз.",
+    "kind.movie": "фильм",
+    "kind.series": "сериал",
+    "kind.cartoon": "мультфильм",
+    "kind.unknown": "❔ тип не определён",
     "details.error": "Не удалось получить подробности: {detail}",
     "details.not_found": "Похоже, этого фильма больше нет в базе.",
     "details.sources_failed": "⚠️ Недоступны источники: {sources}",
@@ -80,6 +89,9 @@ RU: Final[dict[str, str]] = {
     "download.sent_to_server_series": (
         "📺 Поставил на закачку (сериал): <b>{name}</b>\n/status — посмотреть прогресс"
     ),
+    "download.sent_to_server_cartoon": (
+        "🎨 Поставил на закачку (мультфильм): <b>{name}</b>\n/status — посмотреть прогресс"
+    ),
     "download.sent_to_server_noname": (
         "✅ Поставил на закачку на сервере.\n/status — посмотреть прогресс"
     ),
@@ -110,6 +122,10 @@ RU: Final[dict[str, str]] = {
     "whoami.admin_yes": "🛡 Админ: да",
     "whoami.admin_no": "🛡 Админ: нет",
     "download.confirm_button": "↓ Скачать",
+    "download.confirm_as_button": "↓ Скачать как {kind}",
+    "download.change_kind_button": "Изменить тип",
+    "download.kind_line": "Тип: {kind}",
+    "download.kind_ask_line": "Не смог определить тип — выберите, как скачать:",
     "download.confirm_message": '<b>{title}</b>\n\n<a href="{url}">rutracker</a>',
     "download.confirm_message_no_title": '<a href="{url}">rutracker</a>',
     "download.pick_season": "Какой сезон скачать?",
@@ -132,6 +148,21 @@ RU: Final[dict[str, str]] = {
     "torrents.card.size": "Размер: {size}",
     "torrents.card.rate": "Скорость: {rate}/с",
     "torrents.card.owner": "Запустил: {owner}",
+    "torrents.card.kind": "Тип: {kind}",
+    "torrents.btn.kind": "📂 Изменить тип",
+    "torrents.btn.kind_to": "Перенести в: {kind}",
+    "torrents.kind_ask": (
+        "Сейчас <b>{name}</b> — {kind}.\n\n"
+        "Перенос переместит файлы в каталог нового типа и заново создаст "
+        "ссылки для просмотра (серии или один фильм). Закачка при этом не теряется."
+    ),
+    "torrents.kind_moving": "Переношу…",
+    "torrents.kind_moving_progress": "⏳ Переношу <b>{name}</b> в «{kind}»…",
+    "torrents.kind_done": "📂 Тип изменён: {kind}, файлы перенесены.",
+    "torrents.kind_done_in_place": "📂 Тип изменён: {kind}.",
+    "torrents.kind_reregister": "Новые ссылки для просмотра придут в течение пары минут.",
+    "torrents.kind_same": "Раздача уже этого типа.",
+    "torrents.kind_error": "Не удалось перенести раздачу: {detail}",
     "torrents.card.topic": '<a href="{url}">Тема на rutracker</a>',
     "torrents.btn.update": "🔄 Обновить с трекера",
     "torrents.btn.remove": "🗑 Удалить раздачу",

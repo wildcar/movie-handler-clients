@@ -55,6 +55,20 @@ class RtorrentMCPClient(BaseMCPClient):
             "remove", {"hash": hash_, "delete_data": delete_data}, tg_user_id=tg_user_id
         )
 
+    async def move_download(
+        self, hash_: str, *, kind: MediaKind, tg_user_id: int | None = None
+    ) -> dict[str, Any]:
+        """Move the payload into ``kind``'s directory and re-point rtorrent
+        at it; ``moved=False`` when it already lives there. A rename on one
+        filesystem is instant, but the server falls back to a copy across
+        filesystems — hence the generous timeout."""
+        return await self.call_tool(
+            "move_download",
+            {"hash": hash_, "kind": kind},
+            tg_user_id=tg_user_id,
+            timeout_seconds=600,
+        )
+
     async def replace_torrent(
         self, hash_: str, *, torrent_file_base64: str, tg_user_id: int | None = None
     ) -> dict[str, Any]:

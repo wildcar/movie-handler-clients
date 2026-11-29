@@ -5,6 +5,12 @@ cross-repo context lives in `../AGENTS/HISTORY.md`.
 
 ---
 
+## 2026-11-29 · Direct rutracker search, kind detection, «Изменить тип»
+- What: «Искать на rutracker» under every search answer (`rts:`/`rtp:`); kind read off the release (`core/media_kind.py`), shown/changeable/asked in the confirm and carried in `tdl:…:<code>`; `/torrents` shows the kind and moves a download between kinds (`move_download` → purge → re-register).
+- Why: «Тяжёлый люкс» wasn't in the metadata sources (dead end), and pasted by link it was filed and registered as a movie.
+- Files: `core/{media_kind,i18n,state_db,rtorrent_client}.py`, `telegram/keyboards.py`, `telegram/handlers/{search,rutracker_search,rutracker_url,details,torrents}.py`, tests.
+- Next: deploy `rtorrent-mcp` on `homesrv`, then the bot; re-file the misplaced series via `/torrents`.
+
 ## 2026-11-08 · /torrents: progress line instead of lingering confirm buttons
 - What: on «Да, удалить» / «Обновить» the card is replaced at once by «⏳ Удаляю… / Проверяю…» with no keyboard; the result message replaces it.
 - Why: deleting files takes a while and the confirm buttons stayed up, which looked like the tap was lost.

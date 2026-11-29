@@ -7,6 +7,15 @@ import re
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..core.i18n import t
+from ..core.media_kind import (
+    KINDS,
+    Kind,
+    as_kind,
+    detect_kind,
+    kind_code,
+    kind_label,
+    resolve_kind,
+)
 
 # Cap on how many releases the bot surfaces in the torrent picker.
 # rutracker often returns 30+ rows for popular titles; the user only
@@ -25,7 +34,8 @@ def search_results_keyboard(items: list[dict[str, object]], query_id: str) -> In
     ``Title, YYYY, Country 🟢 7.9``.
 
     Items arrive already sorted by the handler (movies first, then series,
-    each bucket descending by year).
+    each bucket descending by year). The last row is the escape hatch for
+    titles the metadata sources don't know: search rutracker directly.
     """
     rows: list[list[InlineKeyboardButton]] = []
     for item in items:
@@ -40,6 +50,66 @@ def search_results_keyboard(items: list[dict[str, object]], query_id: str) -> In
                 )
             ]
         )
+    rows.append([_rutracker_search_button(query_id)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _rutracker_search_button(query_id: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=t("search.rutracker_button"), callback_data=f"rts:{query_id}")
+
+
+def rutracker_search_keyboard(query_id: str) -> InlineKeyboardMarkup:
+    """Lone «Искать на rutracker» button — shown when the metadata search
+    came back empty (or failed) and there is no card to start from."""
+    return InlineKeyboardMarkup(inline_keyboard=[[_rutracker_search_button(query_id)]])
+
+
+def release_kind(r: dict[str, object]) -> Kind | None:
+    """Kind of a tracker search row, read off its title and forum."""
+    forum = r.get("forum_name")
+    return detect_kind(str(r.get("title") or ""), forum if isinstance(forum, str) else None)
+
+
+def top_releases(results: list[dict[str, object]], *, is_admin: bool) -> list[dict[str, object]]:
+    """The rows a direct tracker search shows: best-seeded first, capped at
+    ``_MAX_TORRENT_ROWS``. Non-admins get the same per-release size cap as
+    in the card flow — the series budget for what looks like a series,
+    the movie budget for everything else."""
+    valid = [r for r in results if isinstance(r.get("topic_id"), int)]
+    if not is_admin:
+        valid = [
+            r
+            for r in valid
+            if _size_bytes(r)
+            <= (_USER_SIZE_LIMIT_SERIES if release_kind(r) == "series" else _USER_SIZE_LIMIT_OTHER)
+        ]
+
+    def _seeders(r: dict[str, object]) -> int:
+        s = r.get("seeders")
+        return s if isinstance(s, int) else 0
+
+    valid.sort(key=_seeders, reverse=True)
+    return valid[:_MAX_TORRENT_ROWS]
+
+
+def release_size_label(r: dict[str, object]) -> str:
+    size = _size_bytes(r)
+    return _human_size_ru(size) if size > 0 else "? Б"
+
+
+def rutracker_results_keyboard(results: list[dict[str, object]]) -> InlineKeyboardMarkup:
+    """Number buttons under a direct tracker search: the message text
+    carries the numbered release titles, a tap on «3» picks the third.
+    ``rtp:<topic_id>`` continues exactly like a pasted topic link."""
+    rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+    for n, r in enumerate(results, start=1):
+        row.append(InlineKeyboardButton(text=str(n), callback_data=f"rtp:{r['topic_id']}"))
+        if len(row) == 5:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -161,14 +231,32 @@ def torrent_list_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _tdl(topic_id: int, imdb_id: str, kind: Kind | None) -> str:
+    """``tdl:<topic_id>[:<imdb_id>[:<kind code>]]`` — the confirm callback.
+    Trailing empty parts are dropped; an unlinked download with a known
+    kind keeps the empty imdb slot (``tdl:123::s``)."""
+    code = kind_code(kind)
+    if code:
+        return f"tdl:{topic_id}:{imdb_id}:{code}"
+    return f"tdl:{topic_id}:{imdb_id}" if imdb_id else f"tdl:{topic_id}"
+
+
 def rutracker_url_candidates_keyboard(
     topic_id: int,
     candidates: list[dict[str, object]],
+    *,
+    detected_kind: Kind | None = None,
 ) -> InlineKeyboardMarkup:
     """Buttons rendered after a user pastes a rutracker URL: one row per
     matched movie/series from movie-metadata-mcp (carries the imdb id),
-    plus a final «Скачать без привязки» row that goes straight to the
-    confirm step with no imdb attached."""
+    plus a final «Скачать без привязки» row that goes to the confirm step
+    with no imdb attached.
+
+    Every button carries the kind to download as: what the release itself
+    says (``detected_kind``) reconciled with the candidate's own kind. The
+    unlinked row has only the release to go by — when that says nothing it
+    opens the kind picker (``tdk:``) instead of guessing.
+    """
     rows: list[list[InlineKeyboardButton]] = []
     for c in candidates:
         imdb_id = str(c.get("imdb_id") or "")
@@ -180,29 +268,64 @@ def rutracker_url_candidates_keyboard(
             label = t("rt_url.candidate_button", title=title, year=year)
         else:
             label = t("rt_url.candidate_button_no_year", title=title)
+        kind = resolve_kind(detected_kind, as_kind(c.get("kind")) or "movie")
         rows.append(
             [
-                InlineKeyboardButton(text=label[:64], callback_data=f"tdl:{topic_id}:{imdb_id}"),
+                InlineKeyboardButton(text=label[:64], callback_data=_tdl(topic_id, imdb_id, kind)),
             ]
         )
-    rows.append(
-        [
-            InlineKeyboardButton(text=t("rt_url.unlink_button"), callback_data=f"tdl:{topic_id}"),
-        ]
-    )
+    unlink_cb = _tdl(topic_id, "", detected_kind) if detected_kind else f"tdk:{topic_id}"
+    rows.append([InlineKeyboardButton(text=t("rt_url.unlink_button"), callback_data=unlink_cb)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def torrent_confirm_keyboard(topic_id: int, imdb_id: str) -> InlineKeyboardMarkup:
+def torrent_confirm_keyboard(
+    topic_id: int,
+    imdb_id: str,
+    *,
+    kind: Kind | None = None,
+    allow_kind_change: bool = False,
+) -> InlineKeyboardMarkup:
     """Single «Скачать» button shown under the release confirmation
     message. Callback `tdl:` triggers the actual rutracker fetch +
-    rtorrent push (the bare `tor:` callback only opens the preview)."""
-    cb = f"tdl:{topic_id}:{imdb_id}" if imdb_id else f"tdl:{topic_id}"
+    rtorrent push (the bare `tor:` callback only opens the preview).
+
+    ``kind`` rides along in the callback so the download lands in the
+    right library even when the title cache is gone (bot restart) or was
+    never filled (unlinked download). ``allow_kind_change`` adds a second
+    row that swaps this keyboard for the kind picker.
+    """
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=t("download.confirm_button"), callback_data=_tdl(topic_id, imdb_id, kind)
+            ),
+        ]
+    ]
+    if allow_kind_change:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=t("download.change_kind_button"),
+                    callback_data=f"tdk:{topic_id}:{imdb_id}" if imdb_id else f"tdk:{topic_id}",
+                )
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kind_choice_keyboard(topic_id: int, imdb_id: str) -> InlineKeyboardMarkup:
+    """«Скачать как фильм / сериал / мультфильм» — asked when the kind
+    can't be read off the release, and offered as an override when it can."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text=t("download.confirm_button"), callback_data=cb),
+                InlineKeyboardButton(
+                    text=t("download.confirm_as_button", kind=kind_label(kind)),
+                    callback_data=_tdl(topic_id, imdb_id, kind),
+                )
             ]
+            for kind in KINDS
         ]
     )
 
