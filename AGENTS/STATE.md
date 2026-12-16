@@ -28,9 +28,11 @@ Telegram today; web (FastAPI+WS) and VK later.
   `/torrents` shows the kind and «Изменить тип» moves a download between
   movie / series / cartoon and re-registers it. Unit-tested only — none of the
   new buttons has been pressed against live Telegram, rutracker or rtorrent yet.
-- 2026-12-16 (implemented, **not deployed yet**; needs the matching
-  `media-watch-web` release with `lite_status` in `/api/register` and
-  `GET /api/lite/status`, but is safe against an old server): lite copies. When a
+- 2026-12-16 (**deployed on the bot host the same day** at `0636d2b`: clean start,
+  `watch_records` gained `lite_state`/`lite_error`, 67 watch records and 29
+  downloads intact, state DB backed up as `.cache/state.before-lite-2026-12-16.sqlite`;
+  dormant until `media-watch-web` on `homesrv` gets the matching release and
+  `lite_enabled` — the old server sends no `lite_status`): lite copies. When a
   registered record's browser-playable version is still being prepared, the
   completion message adds «версия для просмотра в браузере ещё готовится», the
   record is stored as `watch_records.lite_state='waiting'`, and the 60 s poller
@@ -69,8 +71,9 @@ Telegram today; web (FastAPI+WS) and VK later.
 
 ## Next
 
-- Deploy the lite-copy follow-up once the matching `media-watch-web` release is
-  live, then watch one real encode from «ещё готовится» to the second message.
+- Once `media-watch-web` has lite copies switched on: watch one real encode from
+  «ещё готовится» to the second message (the follow-up has never run against a
+  live server).
 - (when needed) Web (FastAPI + WebSocket) frontend in this repo.
 - (when needed) VK (`vkbottle`) frontend in this repo.
 
