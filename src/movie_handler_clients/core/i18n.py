@@ -118,6 +118,24 @@ RU: Final[dict[str, str]] = {
     "download.register_failed": (
         "⚠️ Закачка «<b>{name}</b>» завершилась, но регистрация на media-watch не удалась: {detail}"
     ),
+    "download.lite_pending_note": (
+        "⏳ Версия для просмотра в браузере ещё готовится: это занимает от "
+        "нескольких минут до нескольких часов. Пришлю сообщение, когда она "
+        "будет готова."
+    ),
+    "download.lite_ready": "✅ Версия для просмотра готова: «<b>{name}</b>»\n🎬 {url}",
+    "download.lite_ready_series": (
+        "✅ Все серии «<b>{name}</b>» готовы для просмотра в браузере\n📺 {url}"
+    ),
+    "download.lite_failed": (
+        "⚠️ Не удалось подготовить версию для просмотра в браузере: «<b>{name}</b>»"
+    ),
+    "download.lite_failed_series": (
+        "⚠️ Не удалось подготовить версию для просмотра в браузере: «<b>{name}</b>», "
+        "серий с ошибкой: {failed} из {total}"
+    ),
+    "download.lite_failed_reason": "Причина: {detail}",
+    "download.lite_failed_hint": "Оригинал по-прежнему можно скачать по ссылке:\n🎬 {url}",
     "whoami.user": "👤 Telegram id: <code>{tg_id}</code>\n🆔 Внутренний id: <code>{id}</code>",
     "whoami.admin_yes": "🛡 Админ: да",
     "whoami.admin_no": "🛡 Админ: нет",
@@ -202,6 +220,10 @@ RU: Final[dict[str, str]] = {
     "status.header": "Список закачек:",
     "status.no_downloads": "Отслеживаемых закачек нет.",
     "status.not_configured": "↓ Сервер закачек не настроен.",
+    "status.lite_queue": "🎞 Версии для браузера: в очереди {n}",
+    "status.lite_queue_empty": "🎞 Версии для браузера: очередь пуста.",
+    "status.lite_current": "Сейчас кодируется: <b>{title}</b>, {percent}%",
+    "status.lite_current_worker": "Сейчас кодируется: <b>{title}</b>, {percent}% ({worker})",
     "list.header": "Медиатека:",
     "list.empty": "Пока ничего нет. Пришлите название фильма и нажмите «↓ Скачать».",
     "list.movie_link": '• <a href="{url}">{title}</a>',

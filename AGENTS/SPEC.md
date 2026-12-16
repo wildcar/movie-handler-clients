@@ -51,7 +51,7 @@ Platform-agnostic so future web/VK frontends reuse it:
   read timeout keeps the session — only disconnect-looking errors drop it.
 - Per-server thin wrappers: `trailer_client.py`, `torrent_client.py` (rutracker),
   `rtorrent_client.py`, `yt_dlp_client.py`, `media_watch_client.py` (httpx client
-  for media-watch-web `/api/register`, `/api/records`).
+  for media-watch-web `/api/register`, `/api/records`, `/api/lite/status`).
 - `state_db.py` — the `state.sqlite` repository facade (see Persistent state).
 - `traffic_log.py` — SQLite request/response log of every MCP call, lazy TTL purge.
 
@@ -160,6 +160,39 @@ see deferred `/reretry`). Every **60th tick (~1 h)** the bot pulls `GET /api/rec
 and prunes dead `watch_records` / orphan `downloads` (files deleted on disk fall
 out of `/list`).
 
+### Lite copies (browser-playable versions)
+
+media-watch-web may need minutes to ~6 hours to produce a copy a browser can
+play. The watch link exists at once; the bot tells the user when the copy is done.
+
+- **Contract.** Every item of the register response's `records[]` may carry
+  `lite_status` (`""` / `not_needed` / `pending` / `running` / `ready` / `failed`)
+  and `lite_mode`; a record is *being prepared* iff the status is `pending` or
+  `running`. Servers that predate the feature omit both (read as `""`).
+  `GET /api/lite/status?ids=a,b,…` (same Bearer token) returns `enabled`,
+  `queue_length`, `current`, `worker` and `records: {id: {status, mode, percent,
+  error}}` — only ids that still exist. 404 (old server) and 503 (API off) make
+  `MediaWatchClient.lite_status()` return `None`; ids go ≤50 per request.
+- **First message.** Unchanged when nothing is being prepared. Otherwise the
+  usual link(s) plus `download.lite_pending_note` («версия для просмотра в
+  браузере ещё готовится… пришлю сообщение»); those records are stored with
+  `watch_records.lite_state = 'waiting'`. The admin fan-out copy gets the same line.
+- **Follow-up (`_follow_up_lite_copies`, every tick).** Phase 1: one
+  `lite_status` call for all waiting ids → per record `ready`/`not_needed` →
+  `lite_state='ready'`; `failed` → `'failed'` + `lite_error`; id absent (record
+  deleted) or status `""` → tracking dropped silently; `pending`/`running`/unknown
+  → keep waiting. `None` or an exception → nothing changes this tick. Phase 2:
+  every download with resolved records and none waiting gets **one** message
+  (`download.lite_ready`, `…_ready_series` with the `/series/<media_id>` link, or
+  `…_failed[_series]` + shortened server error + «оригинал можно скачать»), sent to
+  the owner and to the admins with `notify_downloads` (the first message's
+  recipients, re-derived at send time); then `clear_lite` resets the rows to `''`.
+- **Restart safety.** Both phases work off SQLite: a restart mid-encode keeps
+  `waiting`, a restart between resolving and sending keeps `ready`/`failed` until
+  the message is out, and clearing right after the owner's send prevents repeats.
+  A transient Telegram error (network / 5xx / 429) on the owner's send leaves the
+  rows for the next tick; permanent errors are logged and dropped.
+
 ## Persistent state
 
 **`state.sqlite`** (`STATE_DB_PATH`, default `.cache/state.sqlite`), schema versioned
@@ -178,8 +211,14 @@ via `PRAGMA user_version` (current **2**). On a version mismatch the migration d
   (`downloading`/`complete_pending_register`/`registered`/`register_failed`/`cancelled`),
   `source`, `register_attempts`, timestamps.
 - `watch_records` — one per playable item; `(download_id, media_watch_id)` UNIQUE;
-  `watch_url`, `stream_url`, `file_path`, `season`, `episode`.
-- `notifications` — sent-notification ledger.
+  `watch_url`, `stream_url`, `file_path`, `season`, `episode`, `lite_state`
+  (`''` untracked / `waiting` / `ready` / `failed` — see Lite copies), `lite_error`.
+- `notifications` — sent-notification ledger (`status`: `sent`, `lite_ready`,
+  `lite_failed`).
+
+Purely additive columns (`users.notify_downloads`, `watch_records.lite_*`) are
+added by idempotent `ALTER TABLE … ADD COLUMN` after the DDL, **not** by a
+`user_version` bump — existing rows survive.
 
 **In-memory caches** (`telegram/`): `SearchCache`, `TitleCache`
 (`(title, year, kind, seasons)`), `TorrentCache`, `TrailerCache`, `MovieMetaCache`
@@ -197,6 +236,9 @@ Admins additionally get `/notify_toggle` and `/global_list` via per-chat
 - `/status` — in-flight downloads with a progress bar (both rtorrent + yt-dlp
   branches). "not_configured" means the server URL is genuinely unset (a
   configured-but-down client raises and degrades, it isn't "not configured").
+  Admins also get the lite-copy queue from `lite_status()` at the bottom (queue
+  length, current title + percent + worker, or «очередь пуста»); skipped silently
+  when media-watch lacks the endpoint, has the feature off, or is slow (5 s cap).
 - `/list` — the user library, one row per title (🎬/🎨/📺), each a Telegram
   hyperlink to `/watch/<media_id>`; series collapsed to one line linking to
   `/series/<media_id>`.
@@ -242,13 +284,15 @@ src/movie_handler_clients/
                 rtorrent_client, yt_dlp_client, media_watch_client
   telegram/
     bot.py      entrypoint: routers, MCP clients + supervisors + admin notifier,
-                set_my_commands, 60 s completion poller + ~hourly prune
+                set_my_commands, 60 s completion poller (+ lite-copy follow-up)
+                + ~hourly prune
     keyboards.py, *_cache.py (search/title/torrent/trailer/movie_meta/ydl)
     handlers/   search, rutracker_search, details, status, list, torrents,
                 whoami, admin (notify_toggle/global_list), rutracker_url,
                 youtube_url
 deploy/         systemd units (movie-handler-telegram + per-MCP) + update.sh
-tests/          unit/ (handlers, formatters, traffic log, caches, completion flow),
+tests/          unit/ (handlers, formatters, traffic log, caches, completion flow,
+                lite follow-up, media-watch client),
                 integration/ (live Telegram getMe + MCP tools/list, opt-in)
 ```
 

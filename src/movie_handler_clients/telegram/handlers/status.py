@@ -4,10 +4,14 @@ Walks the active rows in ``state.sqlite`` and queries the right MCP per
 row by ``source`` — rutracker / unknown → ``rtorrent-mcp``, yt-dlp →
 ``yt-dlp-mcp``. Either MCP being down just hides those rows, the rest
 still render.
+
+Admins additionally see the media-watch-web lite-copy queue (how many
+browser-playable versions are waiting, what is being encoded now).
 """
 
 from __future__ import annotations
 
+import asyncio
 from html import escape as _esc
 from typing import Any
 
@@ -18,12 +22,16 @@ from aiogram.types import Message
 
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError
+from ...core.media_watch_client import MediaWatchClient
 from ...core.rtorrent_client import RtorrentMCPClient
 from ...core.state_db import Download, StateDb
 from ...core.yt_dlp_client import YtDlpMCPClient
 
 router = Router(name="status")
 log = structlog.get_logger(__name__)
+
+# /status must not hang on a slow media-watch — the queue lines are a bonus.
+_LITE_QUEUE_TIMEOUT = 5.0
 
 
 @router.message(Command("status"))
@@ -32,6 +40,8 @@ async def on_status(
     rtorrent: RtorrentMCPClient | None,
     yt_dlp: YtDlpMCPClient | None,
     state_db: StateDb,
+    media_watch: MediaWatchClient | None = None,
+    admin_user_ids: set[int] | None = None,
 ) -> None:
     if rtorrent is None and yt_dlp is None:
         await message.answer(t("status.not_configured"))
@@ -42,17 +52,15 @@ async def on_status(
         return
 
     identity = state_db.get_telegram_identity(tg_user_id)
-    if identity is None:
-        await message.answer(t("status.no_downloads"))
-        return
-    pending = [
-        dl
-        for dl in state_db.list_user_active(identity.user_id)
-        if dl.state in ("downloading", "complete_pending_register")
-    ]
-    if not pending:
-        await message.answer(t("status.no_downloads"))
-        return
+    pending = (
+        [
+            dl
+            for dl in state_db.list_user_active(identity.user_id)
+            if dl.state in ("downloading", "complete_pending_register")
+        ]
+        if identity is not None
+        else []
+    )
 
     rows: list[str] = []
     for dl in pending:
@@ -63,14 +71,61 @@ async def on_status(
         if row:
             rows.append(row)
 
-    if not rows:
-        await message.answer(t("status.no_downloads"))
-        return
+    text = t("status.header") + "\n\n" + "\n\n".join(rows) if rows else t("status.no_downloads")
+    if admin_user_ids and tg_user_id in admin_user_ids:
+        queue_lines = await _lite_queue_lines(media_watch)
+        if queue_lines:
+            text += "\n\n" + "\n".join(queue_lines)
 
-    await message.answer(
-        t("status.header") + "\n\n" + "\n\n".join(rows),
-        parse_mode="HTML",
-    )
+    await message.answer(text, parse_mode="HTML")
+
+
+async def _lite_queue_lines(media_watch: MediaWatchClient | None) -> list[str]:
+    """Admin-only tail of /status: the lite-copy encode queue. Empty when
+    media-watch is not configured, lacks the endpoint, has the feature
+    off, or does not answer in time."""
+    if media_watch is None:
+        return []
+    try:
+        status = await asyncio.wait_for(media_watch.lite_status(), _LITE_QUEUE_TIMEOUT)
+    except Exception as exc:
+        log.warning("status.lite_queue_failed", error=str(exc))
+        return []
+    if not status or not status.get("enabled"):
+        return []
+
+    current = status.get("current")
+    queue_length = _as_int(status.get("queue_length"))
+    if not isinstance(current, dict):
+        if queue_length <= 0:
+            return [t("status.lite_queue_empty")]
+        return [t("status.lite_queue", n=queue_length)]
+
+    title = _esc(str(current.get("title") or current.get("id") or "?"))
+    percent = _as_percent(current.get("percent"))
+    worker = str(current.get("worker") or "")
+    lines = [t("status.lite_queue", n=queue_length)]
+    if worker:
+        lines.append(
+            t("status.lite_current_worker", title=title, percent=percent, worker=_esc(worker))
+        )
+    else:
+        lines.append(t("status.lite_current", title=title, percent=percent))
+    return lines
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _as_percent(value: Any) -> str:
+    try:
+        return f"{float(value or 0):.0f}"
+    except (TypeError, ValueError):
+        return "0"
 
 
 async def _row_for_rtorrent(

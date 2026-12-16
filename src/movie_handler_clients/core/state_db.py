@@ -40,6 +40,16 @@ DownloadState = Literal[
 # a successful media-watch register, give up and let an admin retry.
 MAX_REGISTER_ATTEMPTS = 5
 
+# media-watch-web ``lite_status`` values that mean the browser-playable
+# ("lite") copy of a record is still being produced.
+LITE_PENDING_STATUSES = frozenset({"pending", "running"})
+
+# ``watch_records.lite_state``: ``""`` — nothing to track (no lite copy
+# needed, the server is too old to report one, or the owner has already
+# been told the outcome); ``waiting`` — the copy is still being prepared;
+# ``ready`` / ``failed`` — resolved, the follow-up message not sent yet.
+LiteState = Literal["", "waiting", "ready", "failed"]
+
 
 @dataclass(frozen=True)
 class User:
@@ -104,12 +114,28 @@ class WatchRecord:
     file_path: str
     season: int | None
     episode: int | None
+    lite_state: str = ""
+    """Bot-side tracking of the record's lite copy, see ``LiteState``."""
+    lite_error: str = ""
+    """Server-reported reason when ``lite_state`` is ``failed``."""
 
 
 @dataclass(frozen=True)
 class DownloadWithUser:
     download: Download
     identity: Identity
+
+
+@dataclass(frozen=True)
+class LiteOutcome:
+    """A download whose awaited lite copies have all been resolved and
+    whose owner has not been told yet. ``records`` is every watch record
+    of the download, resolved or not, so the caller can tell a single
+    title from a series and count the failures."""
+
+    download: Download
+    identity: Identity
+    records: list[WatchRecord]
 
 
 @dataclass
@@ -252,12 +278,25 @@ class StateDb:
         # schema_version reset only touches downloads/watch_records/
         # notifications, never users. Each entry here is a single
         # column with a safe default so existing rows backfill cleanly.
+        # Purely additive watch_records columns go here too rather than
+        # through a SCHEMA_VERSION bump, which would wipe every download.
         with self._tx() as cur:
             existing = {row["name"] for row in cur.execute("PRAGMA table_info(users)").fetchall()}
             if "notify_downloads" not in existing:
                 cur.execute(
                     "ALTER TABLE users ADD COLUMN notify_downloads INTEGER NOT NULL DEFAULT 0"
                 )
+            # Lite-copy tracking (2026-12-16). Existing rows backfill to
+            # '' — nothing is awaited for downloads registered before the
+            # server learned to prepare lite copies.
+            existing = {
+                row["name"] for row in cur.execute("PRAGMA table_info(watch_records)").fetchall()
+            }
+            for column in ("lite_state", "lite_error"):
+                if column not in existing:
+                    cur.execute(
+                        f"ALTER TABLE watch_records ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"
+                    )
 
     # ------------------------------------------------------------------ users
 
@@ -712,6 +751,13 @@ class StateDb:
         download_id: int,
         records: Iterable[dict[str, Any]],
     ) -> list[WatchRecord]:
+        """Upsert the records media-watch returned for a download.
+
+        A record whose ``lite_status`` says its browser-playable copy is
+        still being produced is stored as ``lite_state='waiting'`` so the
+        poller can follow it up; anything else (including servers that do
+        not send the field) is stored as untracked. Re-registration resets
+        the tracking to whatever the fresh response says."""
         now = _now_iso()
         out: list[WatchRecord] = []
         with self._tx() as cur:
@@ -720,14 +766,16 @@ class StateDb:
                     """
                     INSERT INTO watch_records (
                         download_id, media_watch_id, watch_url, stream_url,
-                        file_path, season, episode, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        file_path, season, episode, created_at, lite_state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(download_id, media_watch_id) DO UPDATE SET
                         watch_url = excluded.watch_url,
                         stream_url = excluded.stream_url,
                         file_path = excluded.file_path,
                         season = excluded.season,
-                        episode = excluded.episode
+                        episode = excluded.episode,
+                        lite_state = excluded.lite_state,
+                        lite_error = ''
                     """,
                     (
                         download_id,
@@ -738,6 +786,7 @@ class StateDb:
                         r.get("season"),
                         r.get("episode"),
                         now,
+                        "waiting" if r.get("lite_status") in LITE_PENDING_STATUSES else "",
                     ),
                 )
             cur.execute(
@@ -795,6 +844,78 @@ class StateDb:
             )
             rows = cur.fetchall()
         return [_row_to_watch(r) for r in rows]
+
+    # ------------------------------------------------------------ lite copies
+
+    def list_lite_waiting(self) -> list[WatchRecord]:
+        """Watch records whose lite copy is still being prepared — the ids
+        the poller asks media-watch about on every tick."""
+        with self._tx() as cur:
+            cur.execute("SELECT * FROM watch_records WHERE lite_state='waiting' ORDER BY id")
+            rows = cur.fetchall()
+        return [_row_to_watch(r) for r in rows]
+
+    def set_lite_state(self, record_id: int, state: LiteState, error: str = "") -> None:
+        """Record the outcome of one awaited lite copy: ``ready`` /
+        ``failed`` (with the server's reason) once media-watch reports a
+        final status, ``""`` to stop tracking silently (the record was
+        deleted on the server)."""
+        with self._tx() as cur:
+            cur.execute(
+                "UPDATE watch_records SET lite_state=?, lite_error=? WHERE id=?",
+                (state, error if state == "failed" else "", record_id),
+            )
+
+    def list_lite_resolved(self) -> list[LiteOutcome]:
+        """Downloads ready for their follow-up message: at least one
+        record resolved (``ready`` / ``failed``) and none still waiting.
+        Joined with the owner's Telegram identity, like ``list_pending``.
+        The rows stay listed until ``clear_lite`` — that is what carries
+        the message across a restart between resolving and sending."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT d.*, i.user_id AS i_user_id, i.platform, i.external_id,
+                       i.chat_id, i.meta
+                  FROM downloads d
+                  JOIN user_identities i ON i.user_id = d.user_id
+                                          AND i.platform = 'telegram'
+                 WHERE d.id IN (SELECT download_id FROM watch_records
+                                 WHERE lite_state IN ('ready', 'failed'))
+                   AND d.id NOT IN (SELECT download_id FROM watch_records
+                                     WHERE lite_state = 'waiting')
+                 ORDER BY d.id ASC
+                """
+            )
+            rows = cur.fetchall()
+            out: list[LiteOutcome] = []
+            for r in rows:
+                cur.execute(
+                    "SELECT * FROM watch_records WHERE download_id=? ORDER BY season, episode, id",
+                    (int(r["id"]),),
+                )
+                out.append(
+                    LiteOutcome(
+                        download=_row_to_download(r),
+                        identity=_row_to_identity(r),
+                        records=[_row_to_watch(w) for w in cur.fetchall()],
+                    )
+                )
+        return out
+
+    def clear_lite(self, download_id: int) -> None:
+        """Stop tracking a download's resolved lite copies — called once
+        the follow-up message is out, so it is never sent twice. Records
+        still ``waiting`` are left alone."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                UPDATE watch_records
+                   SET lite_state='', lite_error=''
+                 WHERE download_id=? AND lite_state IN ('ready', 'failed')
+                """,
+                (download_id,),
+            )
 
     # --------------------------------------------------------- notifications
 
@@ -896,15 +1017,20 @@ def _row_to_watch(row: sqlite3.Row) -> WatchRecord:
         file_path=str(row["file_path"]),
         season=int(row["season"]) if row["season"] is not None else None,
         episode=int(row["episode"]) if row["episode"] is not None else None,
+        lite_state=str(row["lite_state"] or ""),
+        lite_error=str(row["lite_error"] or ""),
     )
 
 
 __all__ = [
+    "LITE_PENDING_STATUSES",
     "MAX_REGISTER_ATTEMPTS",
     "Download",
     "DownloadState",
     "DownloadWithUser",
     "Identity",
+    "LiteOutcome",
+    "LiteState",
     "Platform",
     "StateDb",
     "User",

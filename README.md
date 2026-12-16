@@ -25,10 +25,13 @@ video URL (YouTube/…) → probe (yt-dlp-mcp) → preview card → confirm
 
 A confirmed pick is pushed to `rtorrent-mcp` (torrents) or `yt-dlp-mcp`
 (video URLs). A 60-second poller follows each download to completion, then
-registers it with `media-watch-web` and sends the user a watch link.
+registers it with `media-watch-web` and sends the user a watch link. When the
+site still has to prepare a browser-playable ("lite") copy — minutes to hours —
+the message says so, and a second message follows once the copy is ready (or
+has failed).
 
 Commands: `/start` (what the bot can do), `/status` (in-flight downloads with
-a progress bar), `/list` (your library). `/whoami` works but is hidden from
+a progress bar; admins also see the lite-copy encode queue), `/list` (your library). `/whoami` works but is hidden from
 the menu; admins also get `/notify_toggle` and `/global_list`.
 
 Every MCP call is logged to SQLite (`LOG_DB_PATH`, 30-day TTL); users,

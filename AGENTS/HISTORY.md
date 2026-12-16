@@ -5,6 +5,12 @@ cross-repo context lives in `../AGENTS/HISTORY.md`.
 
 ---
 
+## 2026-12-16 · Lite copies: «ещё готовится» note + second message when ready
+- What: `MediaWatchClient.lite_status()` (chunked, `None` on 404/503); `watch_records.lite_state/lite_error` via idempotent ALTER; completion message notes a pending browser version; poller resolves waiting records every tick and sends one ready/failed follow-up per download; `/status` shows admins the encode queue.
+- Why: media-watch-web now prepares browser-playable copies for minutes to hours after registration — the link worked before the video did.
+- Files: `core/{media_watch_client,state_db,i18n}.py`, `telegram/bot.py`, `telegram/handlers/status.py`, `tests/unit/test_{lite_follow_up,media_watch_client,completion_flow,state_db}.py`, `AGENTS/{SPEC,STATE}.md`, `README.md`.
+- Next: deploy after the matching `media-watch-web` release; watch a real encode end to end.
+
 ## 2026-11-29 · Direct rutracker search, kind detection, «Изменить тип»
 - What: «Искать на rutracker» under every search answer (`rts:`/`rtp:`); kind read off the release (`core/media_kind.py`), shown/changeable/asked in the confirm and carried in `tdl:…:<code>`; `/torrents` shows the kind and moves a download between kinds (`move_download` → purge → re-register).
 - Why: «Тяжёлый люкс» wasn't in the metadata sources (dead end), and pasted by link it was filed and registered as a movie.
