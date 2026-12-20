@@ -1,4 +1,4 @@
-"""Stash extra metadata fields (description + poster URL) keyed by IMDb id.
+"""Stash extra metadata fields (description, poster URL, TMDB id) keyed by IMDb id.
 
 Populated when the user opens the details card; consumed when the
 download tap pushes a Download row into ``state_db`` so the registration
@@ -16,6 +16,8 @@ from dataclasses import dataclass
 class MovieMeta:
     description: str = ""
     poster_url: str = ""
+    # Plex matches series by TMDB/TVDB id only, not IMDb — see plex.py.
+    tmdb_id: int | None = None
 
 
 class MovieMetaCache:
@@ -23,10 +25,18 @@ class MovieMetaCache:
         self._store: OrderedDict[str, MovieMeta] = OrderedDict()
         self._capacity = capacity
 
-    def put(self, imdb_id: str, *, description: str = "", poster_url: str = "") -> None:
+    def put(
+        self,
+        imdb_id: str,
+        *,
+        description: str = "",
+        poster_url: str = "",
+        tmdb_id: object = None,
+    ) -> None:
         self._store[imdb_id] = MovieMeta(
             description=description or "",
             poster_url=poster_url or "",
+            tmdb_id=tmdb_id if isinstance(tmdb_id, int) and tmdb_id > 0 else None,
         )
         self._store.move_to_end(imdb_id)
         while len(self._store) > self._capacity:

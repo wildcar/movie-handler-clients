@@ -88,7 +88,10 @@ Three ways to start a download; all converge on the same confirm + poller path.
 
 (a) and (b) join the `tdl:<topic_id>[:<imdb_id>[:<kind code>]]` confirm callback →
 rutracker `.torrent` fetch → `rtorrent.add_torrent` (with `kind` → destination
-dir). (c)
+dir, and `folder` → a Plex library folder `Title (Year) {imdb-tt…}` for films and
+cartoons or `{tmdb-N}` for series, built in `core/plex.py` from `TitleCache` +
+`MovieMetaCache.tmdb_id`; none for unlinked `rt-` downloads or a series with no
+TMDB id). (c)
 goes through `ydl:<token>` (token from `ydl_cache`, to fit Telegram's 64-byte
 `callback_data`) → `yt-dlp-mcp.start_download`. Both insert a `downloads` row.
 

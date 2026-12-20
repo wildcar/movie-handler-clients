@@ -5,6 +5,12 @@ cross-repo context lives in `../AGENTS/HISTORY.md`.
 
 ---
 
+## 2026-12-20 · Plex library folder on rutracker downloads
+- What: the `tdl:` confirm passes `folder` = `Title (Year) {imdb-tt…}` (films/cartoons) or `{tmdb-N}` (series) to `add_torrent`; `MovieMetaCache` keeps `tmdb_id`.
+- Why: Plex guesses titles from release file names and missed «Гринч»; an id hint makes the match exact.
+- Files: `core/plex.py`, `core/rtorrent_client.py`, `telegram/{movie_meta_cache,handlers/details,handlers/rutracker_url}.py`, tests.
+- Next: deploy with `rtorrent-mcp`; check the first film in Plex.
+
 ## 2026-12-16 · Lite copies: «ещё готовится» note + second message when ready
 - What: `MediaWatchClient.lite_status()` (chunked, `None` on 404/503); `watch_records.lite_state/lite_error` via idempotent ALTER; completion message notes a pending browser version; poller resolves waiting records every tick and sends one ready/failed follow-up per download; `/status` shows admins the encode queue.
 - Why: media-watch-web now prepares browser-playable copies for minutes to hours after registration — the link worked before the video did.

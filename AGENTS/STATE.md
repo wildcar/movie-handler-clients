@@ -68,6 +68,10 @@ Telegram today; web (FastAPI+WS) and VK later.
   pasted-URL lookup) in the chat where it was pressed; the retry is parked
   in-process for 30 min, fires once, and the wording now distinguishes a
   Cloudflare gate from a logged-out session (that one asks for a sign-in).
+- 2026-12-20: downloads tied to a metadata card pass `folder` to `add_torrent` —
+  `Title (Year) {imdb-…}` / `{tmdb-…}` so Plex matches by id. Pushed, not
+  deployed. An `rtorrent-mcp` without `folder` silently ignores the argument
+  (FastMCP drops unknown args), so deploy order does not matter.
 
 ## Next
 

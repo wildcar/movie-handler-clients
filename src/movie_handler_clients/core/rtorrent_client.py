@@ -20,9 +20,12 @@ class RtorrentMCPClient(BaseMCPClient):
         download_dir: str | None = None,
         start: bool = True,
         comment: str | None = None,
+        folder: str | None = None,
         tg_user_id: int | None = None,
     ) -> dict[str, Any]:
         args: dict[str, Any] = {"start": start}
+        if folder:
+            args["folder"] = folder
         if torrent_file_base64 is not None:
             args["torrent_file_base64"] = torrent_file_base64
         if magnet is not None:

@@ -191,6 +191,7 @@ async def run_topic_lookup(
             imdb,
             description=str(c.get("description") or ""),
             poster_url=str(c.get("poster_url") or ""),
+            tmdb_id=c.get("tmdb_id"),
         )
 
     display_year = f" ({year})" if year else ""

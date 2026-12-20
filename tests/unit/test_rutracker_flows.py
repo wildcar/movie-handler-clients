@@ -155,7 +155,12 @@ def db(tmp_path: Path) -> StateDb:
     return StateDb(path=tmp_path / "s.sqlite")
 
 
-async def _confirm(data: str, db: StateDb, title_cache: TitleCache) -> AsyncMock:
+async def _confirm(
+    data: str,
+    db: StateDb,
+    title_cache: TitleCache,
+    meta_cache: MovieMetaCache | None = None,
+) -> AsyncMock:
     torrent = AsyncMock()
     torrent.get_torrent_file.return_value = {
         "file": {"content_base64": "Zm9v", "filename": "x.torrent"},
@@ -171,7 +176,7 @@ async def _confirm(data: str, db: StateDb, title_cache: TitleCache) -> AsyncMock
         torrent=torrent,
         rtorrent=rtorrent,
         title_cache=title_cache,
-        movie_meta_cache=MovieMetaCache(),
+        movie_meta_cache=meta_cache or MovieMetaCache(),
         state_db=db,
         admin_user_ids={1},
     )
@@ -338,3 +343,34 @@ async def test_rutracker_search_nothing_found() -> None:
     )
     (text,), _ = cq.message.answer.call_args
     assert "Ничего не нашлось на rutracker" in text
+
+
+async def test_confirm_film_passes_plex_folder_with_imdb_hint(db: StateDb) -> None:
+    title_cache = TitleCache()
+    title_cache.put("tt2709692", "Гринч", 2018, "cartoon")
+
+    rtorrent = await _confirm(f"tdl:{TOPIC}:tt2709692", db, title_cache)
+
+    assert rtorrent.add_torrent.call_args.kwargs["folder"] == "Гринч (2018) {imdb-tt2709692}"
+
+
+async def test_confirm_series_passes_plex_folder_with_tmdb_hint(db: StateDb) -> None:
+    title_cache = TitleCache()
+    title_cache.put("tt1234567", "Тяжёлый люкс", 2025, "series")
+    meta = MovieMetaCache()
+    meta.put("tt1234567", tmdb_id=4242)
+
+    rtorrent = await _confirm(f"tdl:{TOPIC}:tt1234567", db, title_cache, meta)
+
+    assert rtorrent.add_torrent.call_args.kwargs["folder"] == "Тяжёлый люкс (2025) {tmdb-4242}"
+
+
+async def test_confirm_series_without_tmdb_or_unlinked_has_no_folder(db: StateDb) -> None:
+    title_cache = TitleCache()
+    title_cache.put("tt1234567", "Show", 2020, "series")
+    title_cache.put(f"rt-{TOPIC}", "Тяжёлый люкс", 2025, None)
+
+    rtorrent = await _confirm(f"tdl:{TOPIC}:tt1234567", db, title_cache)
+    assert rtorrent.add_torrent.call_args.kwargs["folder"] is None
+    rtorrent = await _confirm(f"tdl:{TOPIC}::m", db, title_cache)
+    assert rtorrent.add_torrent.call_args.kwargs["folder"] is None

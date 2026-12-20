@@ -17,6 +17,7 @@ from ...core.formatters import (
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError, MovieMetadataMCPClient
 from ...core.media_kind import kind_from_code
+from ...core.plex import plex_folder_name
 from ...core.rtorrent_client import RtorrentMCPClient
 from ...core.state_db import StateDb
 from ...core.torrent_client import RutrackerTorrentMCPClient
@@ -103,6 +104,7 @@ async def on_details(
         imdb_id,
         description=str(details.get("plot") or details.get("overview") or ""),
         poster_url=str(details.get("poster_url") or ""),
+        tmdb_id=details.get("tmdb_id"),
     )
 
     caption = format_details(payload)
@@ -698,7 +700,11 @@ async def _try_send_to_rtorrent(
     assert cq.message is not None
     try:
         payload = await rtorrent.add_torrent(
-            torrent_file_base64=b64, kind=kind, comment=comment, tg_user_id=tg_user_id
+            torrent_file_base64=b64,
+            kind=kind,
+            comment=comment,
+            folder=_library_folder(imdb_id, kind, title_cache, movie_meta_cache),
+            tg_user_id=tg_user_id,
         )
     except MCPClientError as exc:
         log.warning("rtorrent.add_failed", error=str(exc))
@@ -760,6 +766,26 @@ async def _try_send_to_rtorrent(
     message = t(dest_key, name=_esc(name)) if name else t("download.sent_to_server_noname")
     await cq.message.answer(message, parse_mode="HTML")
     return True
+
+
+def _library_folder(
+    imdb_id: str | None,
+    kind: Kind | None,
+    title_cache: TitleCache,
+    movie_meta_cache: MovieMetaCache,
+) -> str | None:
+    """Plex folder for a download tied to a metadata card, else ``None``."""
+    if not imdb_id:
+        return None
+    cached = title_cache.get(imdb_id)
+    meta = movie_meta_cache.get(imdb_id)
+    return plex_folder_name(
+        title=cached[0] if cached else "",
+        year=cached[1] if cached else None,
+        kind=kind,
+        imdb_id=imdb_id,
+        tmdb_id=meta.tmdb_id if meta else None,
+    )
 
 
 @router.callback_query(F.data.startswith("b:"))
