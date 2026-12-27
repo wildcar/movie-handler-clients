@@ -103,7 +103,12 @@ update_repo() {
     fi
     log "  $before → $after"
 
-    (cd "$dir" && "$UV" sync --frozen --no-dev)
+    local -a extras=()
+    if [[ "$dir" == /opt/rutracker-torrent-mcp ]]; then
+        # Keep the optional metadata worker installed across production updates.
+        extras=(--extra peers)
+    fi
+    (cd "$dir" && "$UV" sync --frozen --no-dev "${extras[@]}")
     log "  deps synced"
 }
 

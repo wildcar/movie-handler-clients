@@ -82,6 +82,7 @@ RU: Final[dict[str, str]] = {
         "пользователя."
     ),
     "download.reopen_card": "Откройте карточку фильма заново и нажмите «Скачать».",
+    "download.magnet": "Файл .torrent недоступен. Ссылка для торрент-клиента\n{magnet}",
     "download.sent_caption": "✅ Торрент-файл готов.",
     "download.sent_to_server": (
         "✅ Поставил на закачку на сервере: <b>{name}</b>\n/status — посмотреть прогресс"

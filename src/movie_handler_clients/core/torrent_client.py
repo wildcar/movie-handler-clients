@@ -8,7 +8,7 @@ from .mcp_client import BaseMCPClient
 
 
 class RutrackerTorrentMCPClient(BaseMCPClient):
-    """Calls the three rutracker tools."""
+    """Calls the rutracker tools."""
 
     async def search_torrents(
         self,
@@ -29,6 +29,13 @@ class RutrackerTorrentMCPClient(BaseMCPClient):
     ) -> dict[str, Any]:
         return await self.call_tool(
             "get_torrent_file", {"topic_id": topic_id}, tg_user_id=tg_user_id
+        )
+
+    async def get_magnet_link(
+        self, topic_id: int, *, tg_user_id: int | None = None
+    ) -> dict[str, Any]:
+        return await self.call_tool(
+            "get_magnet_link", {"topic_id": topic_id}, tg_user_id=tg_user_id
         )
 
     async def get_topic_info(

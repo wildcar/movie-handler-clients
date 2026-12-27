@@ -374,3 +374,39 @@ async def test_confirm_series_without_tmdb_or_unlinked_has_no_folder(db: StateDb
     assert rtorrent.add_torrent.call_args.kwargs["folder"] is None
     rtorrent = await _confirm(f"tdl:{TOPIC}::m", db, title_cache)
     assert rtorrent.add_torrent.call_args.kwargs["folder"] is None
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_confirm_indexed_cache_miss(db: StateDb, configured: bool) -> None:
+    cq = _confirm_cq(f"tdl:{TOPIC}::s")
+    torrent = AsyncMock()
+    torrent.get_torrent_file.return_value = {"error": {"code": "torrent_unavailable"}}
+    magnet = "magnet:?xt=urn:btih:" + "A" * 40
+    torrent.get_magnet_link.return_value = {"magnet": {"topic_id": TOPIC, "magnet": magnet}}
+    rtorrent = AsyncMock()
+    rtorrent.add_torrent.return_value = {"download": {"hash": "A" * 40, "name": ""}}
+    await details_mod.on_torrent_confirm(
+        cq, torrent, rtorrent if configured else None, TitleCache(), MovieMetaCache(), db, {1}
+    )
+    torrent.get_magnet_link.assert_awaited_once_with(TOPIC, tg_user_id=42)
+    cq.message.answer_document.assert_not_awaited()
+    if configured:
+        args = rtorrent.add_torrent.call_args.kwargs
+        assert args["torrent_file_base64"] is None and args["magnet"] == magnet
+        assert args["kind"] == "series" and args["comment"].endswith(f"t={TOPIC}")
+        row = db.get_download_by_hash("A" * 40)
+        assert row and row.media_id == f"rt-{TOPIC}"
+    else:
+        assert magnet in cq.message.answer.call_args.args[0]
+
+
+async def test_invalid_metadata_does_not_trigger_magnet(db: StateDb) -> None:
+    torrent, rtorrent = AsyncMock(), AsyncMock()
+    torrent.get_torrent_file.return_value = {
+        "error": {"code": "upstream_error", "message": "Bad metadata"}
+    }
+    await details_mod.on_torrent_confirm(
+        _confirm_cq(f"tdl:{TOPIC}::m"), torrent, rtorrent, TitleCache(), MovieMetaCache(), db, {1}
+    )
+    torrent.get_magnet_link.assert_not_awaited()
+    rtorrent.add_torrent.assert_not_awaited()

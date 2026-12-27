@@ -5,6 +5,12 @@ cross-repo context lives in `../AGENTS/HISTORY.md`.
 
 ---
 
+## 2026-12-27 · Indexed torrent fallback
+- What: On metadata unavailability, confirm uses the same topic's magnet and keeps the existing routing and state handling. Preserve MCP peers dependencies on updates.
+- Why: Some public .torrent caches are incomplete and a swarm may respond later on the media host.
+- Files: src/movie_handler_clients/{core,telegram/handlers/details.py}, tests/unit/test_rutracker_flows.py, deploy/update.sh, AGENTS/
+- Next: Verify against the deployed RuTracker MCP.
+
 ## 2026-12-20 · Plex library folder on rutracker downloads
 - What: the `tdl:` confirm passes `folder` = `Title (Year) {imdb-tt…}` (films/cartoons) or `{tmdb-N}` (series) to `add_torrent`; `MovieMetaCache` keeps `tmdb_id`.
 - Why: Plex guesses titles from release file names and missed «Гринч»; an id hint makes the match exact.

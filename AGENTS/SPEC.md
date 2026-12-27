@@ -95,6 +95,12 @@ TMDB id). (c)
 goes through `ydl:<token>` (token from `ydl_cache`, to fit Telegram's 64-byte
 `callback_data`) → `yt-dlp-mcp.start_download`. Both insert a `downloads` row.
 
+On a confirmed new download, only a structured `torrent_unavailable` from
+the indexed RuTracker path triggers `get_magnet_link` for the same topic.
+Submit that magnet to rtorrent with the same routing and persistence as a file.
+If submission is unavailable, offer the magnet in chat. Replacement still
+requires a .torrent. No magnet retry after an ambiguous add or validation error.
+
 ## Media kind
 
 `core/media_kind.py`. The kind (`movie | series | cartoon`) picks the rtorrent

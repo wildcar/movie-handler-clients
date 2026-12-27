@@ -10,6 +10,11 @@ Telegram today; web (FastAPI+WS) and VK later.
 
 ## Now
 
+- 2026-12-27. Confirmed downloads can use the indexed RuTracker magnet
+  when the server returns `torrent_unavailable`. The usual file path and
+  update flow remain in place. Tested with stubbed Telegram and rTorrent.
+  The deployment helper keeps the MCP peers extra installed.
+
 - Telegram bot live end to end: all three download entry points (free-text search,
   pasted rutracker URL, pasted yt-dlp URL), 60 s completion poller + ~hourly prune,
   self-healing MCP clients with admin down/up notifications.

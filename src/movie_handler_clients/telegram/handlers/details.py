@@ -602,6 +602,9 @@ async def _run_torrent_confirm(
 
     try:
         payload = await torrent.get_torrent_file(topic_id, tg_user_id=tg_user_id)
+        error = payload.get("error")
+        if isinstance(error, dict) and error.get("code") == "torrent_unavailable":
+            payload = await torrent.get_magnet_link(topic_id, tg_user_id=tg_user_id)
     except MCPClientError as exc:
         log.warning("torrent.download_failed", error=str(exc))
         await cq.message.answer(t("download.error", detail=str(exc)))
@@ -636,7 +639,11 @@ async def _run_torrent_confirm(
     f = payload.get("file") or {}
     b64 = f.get("content_base64")
     filename = f.get("filename") or f"[rutracker.org].t{topic_id}.torrent"
-    if not isinstance(b64, str):
+    link = payload.get("magnet") or {}
+    magnet = link.get("magnet") if link.get("topic_id") == topic_id else None
+    if not isinstance(b64, str) and not (
+        isinstance(magnet, str) and magnet.startswith("magnet:?xt=urn:btih:")
+    ):
         await cq.message.answer(t("download.error", detail="empty payload"))
         return
 
@@ -660,6 +667,7 @@ async def _run_torrent_confirm(
             state_db=state_db,
             admin_user_ids=admin_user_ids,
             b64=b64,
+            magnet=magnet,
             kind=kind,
             media_id=f"rt-{topic_id}",
             imdb_id=imdb_id or None,
@@ -672,6 +680,9 @@ async def _run_torrent_confirm(
         if ok:
             return  # done — no fallback needed
 
+    if not isinstance(b64, str):
+        await cq.message.answer(t("download.magnet", magnet=magnet), parse_mode=None)
+        return
     blob = base64.b64decode(b64)
     await cq.message.answer_document(
         BufferedInputFile(blob, filename=filename),
@@ -685,7 +696,8 @@ async def _try_send_to_rtorrent(
     *,
     state_db: StateDb,
     admin_user_ids: set[int],
-    b64: str,
+    b64: str | None,
+    magnet: str | None,
     kind: Kind | None,
     media_id: str,
     imdb_id: str | None,
@@ -701,6 +713,7 @@ async def _try_send_to_rtorrent(
     try:
         payload = await rtorrent.add_torrent(
             torrent_file_base64=b64,
+            magnet=magnet,
             kind=kind,
             comment=comment,
             folder=_library_folder(imdb_id, kind, title_cache, movie_meta_cache),
