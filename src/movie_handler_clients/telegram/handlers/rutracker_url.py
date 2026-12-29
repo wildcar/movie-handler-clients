@@ -1,4 +1,4 @@
-"""Handle a pasted rutracker.org topic URL.
+"""Handle a pasted rutracker.org topic URL or magnet link.
 
 The user drops a link like ``https://rutracker.org/forum/viewtopic.php?t=6843582``
 mid-chat. We fetch the topic title via ``rutracker-torrent-mcp.get_topic_info``,
@@ -10,6 +10,9 @@ clean it down to a ``Name (Year)`` form, run a metadata search, and surface:
 
 A pick from the direct tracker search (``rtp:<topic_id>``, see
 ``rutracker_search``) enters the same lookup, as if its link were pasted.
+
+A magnet link, alone or together with the topic URL, is registered with the
+MCP first: it holds the hash and the title, so the forum is not needed.
 
 Every confirm button carries the media kind. It is read off the release
 itself (title markers such as «Сезон: 1», the forum name) and reconciled
@@ -37,7 +40,7 @@ from aiogram.types import CallbackQuery, InaccessibleMessage, Message, User
 from ...core.i18n import t
 from ...core.mcp_client import MCPClientError, MovieMetadataMCPClient
 from ...core.media_kind import Kind, as_kind, detect_kind, kind_label, resolve_kind
-from ...core.torrent_client import RutrackerTorrentMCPClient
+from ...core.torrent_client import RutrackerTorrentMCPClient, topic_url
 from ..challenge import maybe_handle_challenge
 from ..keyboards import (
     kind_choice_keyboard,
@@ -52,9 +55,10 @@ log = structlog.get_logger(__name__)
 
 
 _RUTRACKER_URL_RE = re.compile(
-    r"https?://rutracker\.org/forum/viewtopic\.php\?(?:[^\s]*&)?t=(\d+)",
+    r"https?://rutracker\.(?:org|net|nl)/forum/viewtopic\.php\?(?:[^\s]*&)?t=(\d+)",
     re.IGNORECASE,
 )
+_MAGNET_RE = re.compile(r"magnet:\?\S*xt=urn:btih:\S+", re.IGNORECASE)
 # Matches the leading "Russian / English" pair that rutracker uploaders
 # use almost universally. We keep only the part before the slash for the
 # display title; both halves are kept for the metadata-search query.
@@ -78,7 +82,13 @@ def detect_rutracker_topic_url(text: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-@router.message(F.text.regexp(_RUTRACKER_URL_RE))
+def detect_magnet(text: str) -> str | None:
+    m = _MAGNET_RE.search(text or "")
+    return m.group(0) if m else None
+
+
+@router.message(F.text.regexp(_MAGNET_RE, mode="search"))
+@router.message(F.text.regexp(_RUTRACKER_URL_RE, mode="search"))
 async def on_rutracker_url(
     message: Message,
     torrent: RutrackerTorrentMCPClient | None,
@@ -87,8 +97,10 @@ async def on_rutracker_url(
     movie_meta_cache: MovieMetaCache,
     admin_user_ids: set[int],
 ) -> None:
-    topic_id = detect_rutracker_topic_url(message.text or "")
-    if topic_id is None:
+    text = message.text or ""
+    topic_id = detect_rutracker_topic_url(text)
+    magnet = detect_magnet(text)
+    if topic_id is None and magnet is None:
         return  # filter said yes, regex says no — nothing to do
     tg_user_id = message.from_user.id if message.from_user else None
     await run_topic_lookup(
@@ -101,12 +113,13 @@ async def on_rutracker_url(
         movie_meta_cache,
         admin_user_ids,
         requester=message.from_user,
+        magnet=magnet,
     )
 
 
 async def run_topic_lookup(
     target: Message,
-    topic_id: int,
+    topic_id: int | None,
     tg_user_id: int | None,
     torrent: RutrackerTorrentMCPClient | None,
     mcp: MovieMetadataMCPClient,
@@ -114,8 +127,11 @@ async def run_topic_lookup(
     movie_meta_cache: MovieMetaCache,
     admin_user_ids: set[int],
     requester: User | None = None,
+    magnet: str | None = None,
 ) -> None:
     """Topic → candidates → confirm buttons, answering below ``target``.
+
+    With ``magnet`` the topic id is optional: the MCP names the topic.
 
     Split out of the handler so a challenge hand-off can replay it from
     the «Проверку прошёл» button, which arrives as a callback query on a
@@ -128,13 +144,21 @@ async def run_topic_lookup(
     pending = await target.answer(t("rt_url.fetching"))
 
     try:
-        topic_payload = await torrent.get_topic_info(topic_id, tg_user_id=tg_user_id)
+        if magnet is not None:
+            topic_payload = await torrent.register_magnet(magnet, topic_id, tg_user_id=tg_user_id)
+        elif topic_id is not None:
+            topic_payload = await torrent.get_topic_info(topic_id, tg_user_id=tg_user_id)
+        else:
+            raise ValueError("topic_id or magnet is required")
     except MCPClientError as exc:
         log.warning("rt_url.topic_failed", error=str(exc))
         await pending.edit_text(t("rt_url.topic_failed", detail=str(exc)))
         return
 
     if err := topic_payload.get("error"):
+        if isinstance(err, dict) and err.get("code") == "topic_not_indexed":
+            await pending.edit_text(t("rt_url.not_indexed"))
+            return
         if not await maybe_handle_challenge(
             pending,
             err,
@@ -150,6 +174,7 @@ async def run_topic_lookup(
                 title_cache,
                 movie_meta_cache,
                 admin_user_ids,
+                magnet,
             ),
         ):
             await pending.edit_text(t("rt_url.topic_failed", detail=_err_msg(err)))
@@ -157,7 +182,9 @@ async def run_topic_lookup(
 
     topic = topic_payload.get("topic") or {}
     raw_title = str(topic.get("title") or "")
-    if not raw_title:
+    if topic_id is None:
+        topic_id = topic.get("topic_id")
+    if not raw_title or not isinstance(topic_id, int):
         await pending.edit_text(t("rt_url.topic_failed", detail="empty title"))
         return
 
@@ -202,8 +229,7 @@ async def run_topic_lookup(
         imdb_id = str(only.get("imdb_id") or "")
         kind = resolve_kind(detected, as_kind(only.get("kind")) or "movie")
         await pending.edit_text(
-            t("download.confirm_message", title=_esc(pretty_title), url=_topic_url(topic_id))
-            + _kind_line(kind),
+            _confirm_text(pretty_title, topic_id) + _kind_line(kind),
             parse_mode="HTML",
             reply_markup=torrent_confirm_keyboard(
                 topic_id, imdb_id, kind=kind, allow_kind_change=True
@@ -277,12 +303,13 @@ async def on_search_pick(
 
 async def _retry_topic_lookup(
     cq: CallbackQuery,
-    topic_id: int,
+    topic_id: int | None,
     torrent: RutrackerTorrentMCPClient | None,
     mcp: MovieMetadataMCPClient,
     title_cache: TitleCache,
     movie_meta_cache: MovieMetaCache,
     admin_user_ids: set[int],
+    magnet: str | None = None,
 ) -> None:
     """Replay the lookup below ``cq.message`` on behalf of ``cq.from_user``.
 
@@ -302,6 +329,7 @@ async def _retry_topic_lookup(
         movie_meta_cache,
         admin_user_ids,
         requester=cq.from_user,
+        magnet=magnet,
     )
 
 
@@ -368,8 +396,10 @@ async def _find_candidates(
     return results[:_MAX_CANDIDATES]
 
 
-def _topic_url(topic_id: int) -> str:
-    return f"https://rutracker.org/forum/viewtopic.php?t={topic_id}"
+def _confirm_text(title: str, topic_id: int) -> str:
+    if url := topic_url(topic_id):
+        return t("download.confirm_message", title=_esc(title), url=url)
+    return t("download.confirm_message_no_url", title=_esc(title))
 
 
 def _esc(s: str) -> str:

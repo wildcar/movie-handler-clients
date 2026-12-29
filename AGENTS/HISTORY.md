@@ -5,6 +5,12 @@ cross-repo context lives in `../AGENTS/HISTORY.md`.
 
 ---
 
+## 2026-12-29 · Paste a magnet, no Cloudflare loop on links
+- What: Magnets are accepted alone or with a topic URL. Unindexed topics ask for a magnet. «Обновить с трекера» finds the topic by title first.
+- Why: A pasted link opened the forum, whose verification loops forever.
+- Files: src/movie_handler_clients/{core/{torrent_client,i18n}.py,telegram/handlers/{rutracker_url,details,torrents}.py}, tests/unit/, AGENTS/
+- Next: Watch the first real download from a pasted magnet.
+
 ## 2026-12-27 · Indexed torrent fallback
 - What: On metadata unavailability, confirm uses the same topic's magnet and keeps the existing routing and state handling. Preserve MCP peers dependencies on updates.
 - Why: Some public .torrent caches are incomplete and a swarm may respond later on the media host.

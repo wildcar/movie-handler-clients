@@ -66,10 +66,13 @@ Three ways to start a download; all converge on the same confirm + poller path.
   lists the 10 best-seeded releases by full title, numbered, with a kind icon, size
   and seeders (non-admin size caps apply, per detected kind). A number button
   (`rtp:<topic_id>`) continues as entry point (b).
-- **(b) Pasted rutracker topic URL** (`handlers/rutracker_url.py`) → `get_topic_info`
+- **(b) Pasted rutracker topic URL or magnet** (`handlers/rutracker_url.py`) →
+  `get_topic_info`, or `register_magnet` when the message has a magnet (with or without the URL)
   → metadata search on the cleaned title → match candidates → confirm. Router
   registered **before** `search` so the broad text filter doesn't swallow URLs.
   Also the landing point of a pick from the direct tracker search.
+  `topic_not_indexed` asks for the magnet instead of a Cloudflare hand-off. A magnet of an
+  unknown topic has an id from 10^14 up: it gets no forum link and no tracker update.
 - **(c) Pasted any-yt-dlp URL** (`handlers/youtube_url.py`) → `probe` → preview →
   confirm. Broad `https?://…`; registered **after** rutracker so its links don't
   double-fire. `?list=` → `list_playlist` (plain-text list). Live streams refused.
@@ -268,7 +271,8 @@ Admins additionally get `/notify_toggle` and `/global_list` via per-chat
   - «Обновить с трекера» → topic id from `media_id` `rt-N` or the ruTorrent
     comment URL → `get_torrent_file` → `rtorrent.replace_torrent`; unchanged hash
     → «не изменился»; changed → `state_db.replace_download_hash` (row back to
-    `downloading`, poller re-registers idempotently). Cloudflare challenges go
+    `downloading`, poller re-registers idempotently). On `topic_not_indexed` one
+    search by the stored title, then a retry. Cloudflare challenges go
     through the usual hand-off with retry.
   - «Изменить тип» (`trt:k:` → `trt:km:`/`ks:`/`kc:`) → `rtorrent.move_download`
     (payload renamed into the other kind's dir; in-flight downloads continue

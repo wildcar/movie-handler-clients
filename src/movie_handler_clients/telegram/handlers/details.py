@@ -20,7 +20,7 @@ from ...core.media_kind import kind_from_code
 from ...core.plex import plex_folder_name
 from ...core.rtorrent_client import RtorrentMCPClient
 from ...core.state_db import StateDb
-from ...core.torrent_client import RutrackerTorrentMCPClient
+from ...core.torrent_client import RutrackerTorrentMCPClient, topic_url
 from ...core.trailer_client import MovieTrailerMCPClient
 from ..challenge import maybe_handle_challenge
 from ..keyboards import (
@@ -660,7 +660,6 @@ async def _run_torrent_confirm(
         kind = cached[2]
 
     if rtorrent is not None:
-        source_url = f"https://rutracker.org/forum/viewtopic.php?t={topic_id}"
         ok = await _try_send_to_rtorrent(
             cq,
             rtorrent,
@@ -674,7 +673,7 @@ async def _run_torrent_confirm(
             title_key=title_key,
             title_cache=title_cache,
             movie_meta_cache=movie_meta_cache,
-            comment=source_url,
+            comment=topic_url(topic_id),
             tg_user_id=tg_user_id,
         )
         if ok:

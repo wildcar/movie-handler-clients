@@ -10,6 +10,9 @@ Telegram today; web (FastAPI+WS) and VK later.
 
 ## Now
 
+- 2026-12-29. Pasted magnets (alone or with the topic URL) go through
+  `register_magnet`. A URL of an unindexed topic asks for the magnet. No
+  Cloudflare hand-off on either path. Needs the matching rutracker-torrent-mcp.
 - 2026-12-27. Confirmed downloads can use the indexed RuTracker magnet
   when the server returns `torrent_unavailable`. The usual file path and
   update flow remain in place. Tested with stubbed Telegram and rTorrent.

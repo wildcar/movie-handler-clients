@@ -146,6 +146,7 @@ RU: Final[dict[str, str]] = {
     "download.kind_line": "Тип: {kind}",
     "download.kind_ask_line": "Не смог определить тип — выберите, как скачать:",
     "download.confirm_message": '<b>{title}</b>\n\n<a href="{url}">rutracker</a>',
+    "download.confirm_message_no_url": "<b>{title}</b>",
     "download.confirm_message_no_title": '<a href="{url}">rutracker</a>',
     "download.pick_season": "Какой сезон скачать?",
     "download.season_label": "Сезон {n}",
@@ -217,6 +218,10 @@ RU: Final[dict[str, str]] = {
     "torrents.update_no_topic": (
         "Не знаю, с какой темы rutracker скачана <b>{name}</b> — обновить не получится."
     ),
+    "torrents.update_not_indexed": (
+        "Не нашёл раздачу <b>{name}</b> в базе. Чтобы обновить, пришлите одним сообщением "
+        "ссылку на тему и магнет-ссылку, а потом повторите обновление."
+    ),
     "torrents.update_error": "Не удалось обновить раздачу: {detail}",
     "status.header": "Список закачек:",
     "status.no_downloads": "Отслеживаемых закачек нет.",
@@ -233,6 +238,11 @@ RU: Final[dict[str, str]] = {
     "errors.generic": "Что-то пошло не так. Попробуйте ещё раз чуть позже.",
     "rt_url.fetching": "🔎 Смотрю раздачу на rutracker…",
     "rt_url.topic_failed": "Не удалось получить страницу раздачи: {detail}",
+    "rt_url.not_indexed": (
+        "Этой раздачи нет в базе, а сам rutracker закрыт проверкой Cloudflare.\n\n"
+        "Откройте раздачу у себя в браузере, скопируйте магнет-ссылку и пришлите её сюда. "
+        "Или поищите раздачу по названию."
+    ),
     "rt_url.candidates_header": (
         "📦 <b>{title}</b>\n\nПохоже на один из этих фильмов — выберите, чтобы привязать карточку:"
     ),

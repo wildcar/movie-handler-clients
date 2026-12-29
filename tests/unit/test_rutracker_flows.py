@@ -410,3 +410,48 @@ async def test_invalid_metadata_does_not_trigger_magnet(db: StateDb) -> None:
     )
     torrent.get_magnet_link.assert_not_awaited()
     rtorrent.add_torrent.assert_not_awaited()
+
+
+MAGNET = "magnet:?xt=urn:btih:" + "A" * 40 + "&tr=http%3A%2F%2Fbt3.t-ru.org&dn=%D0%A2!%20(X)"
+
+
+async def _paste(text: str, torrent: AsyncMock) -> SimpleNamespace:
+    target, pending = _target()
+    target.text, target.from_user = text, SimpleNamespace(id=42)
+    await url_mod.on_rutracker_url(
+        target,  # type: ignore[arg-type]
+        torrent,
+        _metadata([]),
+        TitleCache(),
+        MovieMetaCache(),
+        {1},
+    )
+    return pending
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_pasted_magnet_skips_the_forum(linked: bool) -> None:
+    topic_id = TOPIC if linked else 10**14 + 5
+    torrent = AsyncMock()
+    torrent.register_magnet.return_value = {"topic": {"topic_id": topic_id, "title": SERIES_TITLE}}
+    link = f"https://rutracker.org/forum/viewtopic.php?t={TOPIC}\n" if linked else ""
+    pending = await _paste(link + MAGNET, torrent)
+    torrent.register_magnet.assert_awaited_once_with(
+        MAGNET, TOPIC if linked else None, tg_user_id=42
+    )
+    torrent.get_topic_info.assert_not_awaited()
+    kb = pending.edit_text.call_args.kwargs["reply_markup"]
+    assert _callbacks(kb)[0] == f"tdl:{topic_id}::s"
+
+
+async def test_unknown_topic_asks_for_a_magnet_instead_of_a_challenge() -> None:
+    torrent = AsyncMock()
+    torrent.get_topic_info.return_value = {"error": {"code": "topic_not_indexed"}}
+    pending = await _paste(f"https://rutracker.net/forum/viewtopic.php?t={TOPIC}", torrent)
+    assert "магнет" in pending.edit_text.call_args.args[0]
+    assert "reply_markup" not in pending.edit_text.call_args.kwargs
+
+
+async def test_magnet_without_topic_is_sent_without_a_forum_link(db: StateDb) -> None:
+    rtorrent = await _confirm(f"tdl:{10**14 + 5}::m", db, TitleCache())
+    assert rtorrent.add_torrent.call_args.kwargs["comment"] is None

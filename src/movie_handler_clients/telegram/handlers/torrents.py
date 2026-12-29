@@ -60,7 +60,7 @@ from ...core.media_kind import (
 from ...core.media_watch_client import MediaWatchClient, MediaWatchError
 from ...core.rtorrent_client import RtorrentMCPClient
 from ...core.state_db import Download, StateDb, User
-from ...core.torrent_client import RutrackerTorrentMCPClient
+from ...core.torrent_client import RutrackerTorrentMCPClient, topic_url
 from ..challenge import maybe_handle_challenge
 
 router = Router(name="torrents")
@@ -113,7 +113,8 @@ class TorrentItem:
     def topic_id(self) -> int | None:
         if self.download and self.download.media_id.startswith("rt-"):
             tail = self.download.media_id[3:]
-            if tail.isdigit():
+            # A magnet without a topic has nothing to link to or update from.
+            if tail.isdigit() and topic_url(int(tail)):
                 return int(tail)
         m = _TOPIC_RE.search(str(self.torrent.get("comment") or ""))
         return int(m.group(1)) if m else None
@@ -268,7 +269,7 @@ def render_card(item: TorrentItem, *, is_admin: bool) -> tuple[str, InlineKeyboa
         lines.append(
             t(
                 "torrents.card.topic",
-                url=f"https://rutracker.org/forum/viewtopic.php?t={item.topic_id}",
+                url=topic_url(item.topic_id) or "",
             )
         )
     h = item.hash
@@ -572,6 +573,11 @@ async def _change_kind(
     await _edit(message, head + "\n\n" + text, kb)
 
 
+def _not_indexed(payload: dict[str, Any]) -> bool:
+    err = payload.get("error")
+    return isinstance(err, dict) and err.get("code") == "topic_not_indexed"
+
+
 async def _update(
     cq: CallbackQuery,
     message: Message,
@@ -593,8 +599,16 @@ async def _update(
 
     try:
         payload = await torrent.get_torrent_file(topic_id, tg_user_id=tg_user_id)
+        if _not_indexed(payload) and item.download:
+            # A search by title brings the topic into the index cache.
+            title = re.sub(r"\s*\(\d{4}\)$", "", item.download.title)
+            await torrent.search_torrents(title, limit=1, tg_user_id=tg_user_id)
+            payload = await torrent.get_torrent_file(topic_id, tg_user_id=tg_user_id)
     except MCPClientError as exc:
         await _edit(message, t("torrents.update_error", detail=_esc(str(exc))), _back_kb())
+        return
+    if _not_indexed(payload):
+        await _edit(message, t("torrents.update_not_indexed", name=_esc(item.name)), _back_kb())
         return
     if err := payload.get("error"):
 

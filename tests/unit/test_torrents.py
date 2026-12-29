@@ -218,6 +218,21 @@ async def test_update_changed_moves_row_to_new_hash(db: StateDb) -> None:
     assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == f"trt:u:{H_NEW}"
 
 
+@pytest.mark.parametrize("found", [True, False])
+async def test_update_looks_an_unknown_topic_up_by_title(db: StateDb, found: bool) -> None:
+    rt = _rtorrent(ROWS)
+    rt.replace_torrent.return_value = {"changed": False, "error": None}
+    unknown = {"error": {"code": "topic_not_indexed"}}
+    file = {"file": {"content_base64": "Zm9v"}, "error": None}
+    torrent = AsyncMock()
+    torrent.get_torrent_file.side_effect = [unknown, file if found else unknown]
+    cq = _cq(f"trt:u:{H_ALICE}", ALICE)
+    await _call(cq, rt, db, torrent=torrent)
+    torrent.search_torrents.assert_awaited_once()
+    (text,), _ = cq.message.edit_text.call_args
+    assert ("не изменился" if found else "магнет") in text
+
+
 async def test_update_without_topic(db: StateDb) -> None:
     rows = [_rt_row(H_FOREIGN, "Manual")]  # no comment, no bot row
     rt = _rtorrent(rows)
