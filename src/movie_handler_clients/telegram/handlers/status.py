@@ -32,6 +32,8 @@ log = structlog.get_logger(__name__)
 
 # /status must not hang on a slow media-watch — the queue lines are a bonus.
 _LITE_QUEUE_TIMEOUT = 5.0
+# rtorrent quotes whole tracker replies in its message.
+_MESSAGE_LIMIT = 300
 
 
 @router.message(Command("status"))
@@ -200,7 +202,10 @@ def _format_row(dl: dict[str, Any]) -> str:
         eta = ""
 
     size_str = _human_gb(size)
-    return f"{icon} <b>{_esc(name)}</b>\n   {bar} {pct}%  {size_str}{eta}"
+    row = f"{icon} <b>{_esc(name)}</b>\n   {bar} {pct}%  {size_str}{eta}"
+    if message := str(dl.get("message") or ""):
+        row += "\n   " + t("status.rtorrent_error", message=_esc(message[:_MESSAGE_LIMIT]))
+    return row
 
 
 def _format_ytdlp_row(dl: Download, task: dict[str, Any]) -> str:

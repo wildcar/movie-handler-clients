@@ -5,6 +5,12 @@ cross-repo context lives in `../AGENTS/HISTORY.md`.
 
 ---
 
+## 2026-12-29 · Show rtorrent errors
+- What: `/status` and the `/torrents` card print `Download.message`.
+- Why: A failed download looked merely paused in the bot.
+- Files: src/movie_handler_clients/{core/i18n,telegram/handlers/{status,torrents}}.py, tests/unit/test_status.py, AGENTS/
+- Next: Check after the `homesrv` deploy.
+
 ## 2026-12-29 · Paste a magnet, no Cloudflare loop on links
 - What: Magnets are accepted alone or with a topic URL. Unindexed topics ask for a magnet. «Обновить с трекера» finds the topic by title first.
 - Why: A pasted link opened the forum, whose verification loops forever.

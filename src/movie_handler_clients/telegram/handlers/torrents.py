@@ -263,6 +263,8 @@ def render_card(item: TorrentItem, *, is_admin: bool) -> tuple[str, InlineKeyboa
     rate = int(item.torrent.get("down_rate") or 0)
     if rate > 0 and item.torrent.get("state") == "active":
         lines.append(t("torrents.card.rate", rate=_human_size(rate)))
+    if message := str(item.torrent.get("message") or ""):
+        lines.append(t("torrents.card.error", message=_esc(message[:300])))
     if is_admin:
         lines.append(t("torrents.card.owner", owner=_esc(_owner_label(item))))
     if item.topic_id is not None:

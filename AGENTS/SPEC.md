@@ -245,7 +245,7 @@ Admins additionally get `/notify_toggle` and `/global_list` via per-chat
 `BotCommandScopeChat`. `/whoami` works but is hidden.
 
 - `/start` — greeting; covers all three entry points.
-- `/status` — in-flight downloads with a progress bar (both rtorrent + yt-dlp
+- `/status` (rtorrent's `message` is shown as a ⚠️ line, also in the `/torrents` card) — in-flight downloads with a progress bar (both rtorrent + yt-dlp
   branches). "not_configured" means the server URL is genuinely unset (a
   configured-but-down client raises and degrades, it isn't "not configured").
   Admins also get the lite-copy queue from `lite_status()` at the bottom (queue
